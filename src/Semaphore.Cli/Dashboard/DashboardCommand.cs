@@ -27,7 +27,7 @@ public sealed class DashboardCommand : Command<DashboardSettings>
     private static readonly TimeSpan RefreshEvery = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan UsageRefreshEvery = TimeSpan.FromSeconds(20);
 
-    private enum Key { None, Quit, Go, New, Detail, Compact, Clear, Agents, Send, Close, Detach, QuitHard }
+    private enum Key { None, Quit, Go, New, Detail, Compact, Clear, Agents, Send, Close, Detach, QuitHard, Help }
 
     private readonly SessionCatalog _catalog;
     private readonly SessionActions _actions;
@@ -180,6 +180,8 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         try
         {
             var sessions = _catalog.Load();
+            // Un renommage fait dans Claude l'emporte : on met à jour @sem-name et on renomme la fenêtre.
+            try { _actions.SyncSessionNames(sessions); } catch (SemException) { /* cosmétique */ }
             UsageReport? report = null;
             var now = _time.GetUtcNow();
             if (force || now - _usageAt >= UsageRefreshEvery)
@@ -206,6 +208,7 @@ public sealed class DashboardCommand : Command<DashboardSettings>
 
     private Key OnKey(ConsoleKeyInfo info)
     {
+        if (info.KeyChar == '?') return Key.Help;
         if (info.KeyChar == 'Q') return Key.QuitHard; // majuscule : quitter pour de bon (avec confirmation)
         IReadOnlyList<SessionView> sessions;
         int index;
@@ -281,6 +284,14 @@ public sealed class DashboardCommand : Command<DashboardSettings>
     {
         try
         {
+            if (key == Key.Help)
+            {
+                AnsiConsole.Clear();
+                foreach (var line in DashboardRenderer.HelpLines(Console.WindowWidth, int.MaxValue, _inner, _showAll, 0, _returnShortcut))
+                    AnsiConsole.MarkupLine(line);
+                Pause();
+                return false;
+            }
             if (key == Key.Detach)
             {
                 _actions.Detach();

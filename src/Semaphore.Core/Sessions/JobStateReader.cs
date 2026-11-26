@@ -4,7 +4,7 @@ using Semaphore.Core.Transcripts;
 namespace Semaphore.Core.Sessions;
 
 /// <summary>Contenu utile de <c>~/.claude/jobs/&lt;jobId&gt;/state.json</c> (tous les champs sont facultatifs).</summary>
-public sealed record JobState(string? State, string? Detail, string? Needs, string? Result);
+public sealed record JobState(string? State, string? Detail, string? Needs, string? Result, string? Name = null, string? NameSource = null);
 
 /// <summary>
 /// Lit l'état d'une session bg tenu par le démon de Claude Code. Cache par date de modification ; un fichier absent,
@@ -38,6 +38,14 @@ public sealed class JobStateReader
         }
     }
 
+    /// <summary>Date de dernière écriture de state.json (epoch ms), 0 si le fichier n'existe pas.</summary>
+    public long LastWriteMs(string? jobId)
+    {
+        if (string.IsNullOrEmpty(jobId) || !jobId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) return 0;
+        var path = Path.Combine(_paths.Home, "jobs", jobId, "state.json");
+        return File.Exists(path) ? new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero).ToUnixTimeMilliseconds() : 0;
+    }
+
     public static JobState? Parse(byte[] json)
     {
         try
@@ -54,7 +62,9 @@ public sealed class JobStateReader
                 TranscriptParser.GetString(root, "state"),
                 AsText(root, "detail"),
                 AsText(root, "needs"),
-                result);
+                result,
+                TranscriptParser.GetString(root, "name"),
+                TranscriptParser.GetString(root, "nameSource"));
         }
         catch (JsonException)
         {

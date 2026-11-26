@@ -91,7 +91,7 @@ public class WindowNameTests : IDisposable
 
         actions.CreateSession(new NewSessionRequest { Project = "semaphore", Name = "Test sem" });
 
-        Assert.Equal([("sem:4", "@sem-name", "Test sem")], _tmux.WindowOptions);
+        Assert.Contains(("sem:4", "@sem-name", "Test sem"), _tmux.WindowOptions);
     }
 
     [Fact]

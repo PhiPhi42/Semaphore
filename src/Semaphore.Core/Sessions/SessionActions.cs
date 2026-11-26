@@ -33,6 +33,8 @@ public sealed class SessionActions
     private readonly TrustChecker? _trust;
     private readonly IProcessRunner? _runner;
     private readonly ControlPost? _control;
+    private readonly WindowLock? _windowLock;
+    private readonly Func<long> _nowMs;
     private readonly Action<TimeSpan> _sleep;
 
     private const int CloseWaitAttempts = 20; // 20 x 250 ms = 5 s au plus pour que claude quitte
@@ -45,8 +47,11 @@ public sealed class SessionActions
 
     /// <param name="processes">Si fourni, permet de revérifier avant chaque envoi que le panneau héberge bien le processus claude.</param>
     public SessionActions(ITmux tmux, SemOptions options, Func<string?>? locateClaude = null, IProcessTable? processes = null, TrustChecker? trust = null,
-        IProcessRunner? runner = null, Action<TimeSpan>? sleep = null, ControlPost? control = null)
+        IProcessRunner? runner = null, Action<TimeSpan>? sleep = null, ControlPost? control = null,
+        WindowLock? windowLock = null, Func<long>? nowMs = null)
     {
+        _windowLock = windowLock;
+        _nowMs = nowMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         _control = control;
         _tmux = tmux;
         _options = options;
@@ -142,6 +147,9 @@ public sealed class SessionActions
     {
         if (session.TmuxTarget != null) return session.TmuxTarget;
 
+        // Recherche puis création sous verrou : deux processus sem ne créent jamais deux fenêtres pour la même session.
+        using var _ = _windowLock?.Acquire(TimeSpan.FromSeconds(5));
+
         // Une fenêtre affiche peut-être déjà cette session (vue périmée, ou créée avant le dernier rafraîchissement) :
         // on la réutilise au lieu d'en ouvrir une nouvelle ; si son panneau est mort (remain-on-exit), on le relance.
         if (WindowMatcher.Find(_tmux.SessionPanes(), session.JobId, session.SessionId) is { } existing)
@@ -208,6 +216,27 @@ public sealed class SessionActions
             renamed++;
         }
         return renamed;
+    }
+
+    /// <summary>
+    /// Quand le nom de Claude l'emporte (renommage de l'utilisateur), met à jour <c>@sem-name</c> de la fenêtre puis la renomme.
+    /// Ne touche que les fenêtres de la session sem. Renvoie le nombre de fenêtres mises à jour.
+    /// </summary>
+    public int SyncSessionNames(IReadOnlyList<SessionView> sessions)
+    {
+        var updated = 0;
+        foreach (var s in sessions)
+        {
+            if (!s.NameFromClaude || s.TmuxTarget is not { } target || s.WindowSemName == s.Name) continue;
+            var colon = target.LastIndexOf(':');
+            if (colon <= 0 || target[..colon] != _options.TmuxSession) continue;
+
+            _tmux.SetWindowOption(target, "@sem-name", s.Name);
+            _tmux.SetWindowOption(target, "@sem-name-since", _nowMs().ToString());
+            updated++;
+        }
+        if (updated > 0) SyncWindowNames();
+        return updated;
     }
 
     /// <summary>Raccourci pour revenir au tableau de bord (fenêtre 0 de la session sem) depuis une session.</summary>
@@ -380,13 +409,25 @@ public sealed class SessionActions
 
     private string OpenWindow(string slug, string dir, IReadOnlyList<string> command, string? semName, string? attachId = null, string? sessionId = null)
     {
+        // Dernier garde-fou, quel que soit le chemin qui arrive ici : une fenêtre existe-t-elle déjà pour cette session ?
+        if ((attachId != null || sessionId != null)
+            && WindowMatcher.Find(_tmux.SessionPanes(), attachId, sessionId ?? "") is { } already)
+        {
+            if (already.Dead) _tmux.RespawnPane(already.PaneId);
+            return already.WindowTarget;
+        }
+
         // Le nom de la fenêtre est celui de la session (@sem-name) ; à défaut, le slug du dossier.
         EnsureDashboard(); // la session sem a toujours son tableau de bord en fenêtre 0 : les sessions Claude viennent après
         var existing = _tmux.ListPanes().Where(p => p.Session == _options.TmuxSession).Select(p => p.WindowName);
         var name = Slug.Unique(string.IsNullOrWhiteSpace(semName) ? slug : Slug.WindowName(semName), existing);
         var target = _tmux.CreateWindow(_options.TmuxSession, name, dir, command);
         // Nom voulu, mémorisé dans la fenêtre : Claude Code peut enregistrer un autre nom (agent par défaut).
-        if (!string.IsNullOrWhiteSpace(semName)) _tmux.SetWindowOption(target, "@sem-name", semName.Trim());
+        if (!string.IsNullOrWhiteSpace(semName))
+        {
+            _tmux.SetWindowOption(target, "@sem-name", semName.Trim());
+            _tmux.SetWindowOption(target, "@sem-name-since", _nowMs().ToString()); // date de pose : un renommage postérieur de Claude l'emporte
+        }
         // Identité de la session affichée : évite d'ouvrir une deuxième fenêtre pour la même session.
         if (!string.IsNullOrWhiteSpace(attachId)) _tmux.SetWindowOption(target, "@sem-attach", attachId);
         if (!string.IsNullOrWhiteSpace(sessionId)) _tmux.SetWindowOption(target, "@sem-session", sessionId);

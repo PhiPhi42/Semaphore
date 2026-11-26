@@ -55,7 +55,9 @@ public sealed class SessionFileReader
             FromMillis(TranscriptParser.GetLong(root, "updatedAt")),
             TranscriptParser.GetString(root, "procStart"),
             TranscriptParser.GetString(root, "jobId"),
-            TranscriptParser.GetString(root, "nameSource"));
+            TranscriptParser.GetString(root, "nameSource"),
+            TranscriptParser.GetLong(root, "nameSince") is > 0 and var since ? since : null,
+            root.TryGetProperty("formerNames", out var former) && former.ValueKind == JsonValueKind.Array && former.GetArrayLength() > 0);
     }
 
     private static DateTimeOffset? FromMillis(long ms) => ms > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null;

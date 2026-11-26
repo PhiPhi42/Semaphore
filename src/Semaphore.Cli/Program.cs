@@ -31,6 +31,7 @@ services.AddSingleton<JobStateReader>();
 services.AddSingleton<SessionCatalog>();
 services.AddSingleton<TrustChecker>();
 services.AddSingleton<SessionLauncher>();
+services.AddSingleton(new WindowLock(ClaudePaths.DefaultCacheDir()));
 services.AddSingleton(sp => new ControlPost(sp.GetRequiredService<ITmux>(), sp.GetRequiredService<SemOptions>(), DashboardCommandLine.Build()));
 services.AddSingleton<SessionActions>();
 services.AddSingleton(sp => new UsageIndex(sp.GetRequiredService<ClaudePaths>(), sp.GetRequiredService<TimeProvider>(), ClaudePaths.DefaultCacheDir()));

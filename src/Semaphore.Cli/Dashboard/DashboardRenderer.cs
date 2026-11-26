@@ -54,7 +54,7 @@ public sealed class DashboardRenderer
     {
         if (width < SessionTable.RoomyMinWidth || v.Density == DensityMode.Compact) return false;
         if (v.Density == DensityMode.Roomy) return true;
-        return RoomyLines(sessions, HasNeeds(selected), statusLines, FooterKeyLines(width, v.ReturnShortcut, v.Inner).Count) <= height - 1;
+        return RoomyLines(sessions, HasNeeds(selected), statusLines, HelpLines(width, height, v.Inner, v.ShowAll, v.All.Count - sessions.Count, v.ReturnShortcut).Count) <= height - 1;
     }
 
     private static bool HasNeeds(SessionView? s) => s is { State: SessionState.WaitingInput, Needs: not null };
@@ -79,7 +79,7 @@ public sealed class DashboardRenderer
 
     private IRenderable RenderRoomy(DashboardView v, IReadOnlyList<SessionView> sessions, SessionView? selected, List<IRenderable> status, int width, int height)
     {
-        var keys = FooterKeyLines(width, v.ReturnShortcut, v.Inner);
+        var keys = HelpLines(width, height, v.Inner, v.ShowAll, v.All.Count - sessions.Count, v.ReturnShortcut);
         var needsPanel = HasNeeds(selected);
         var limit = height - 1; // une ligne de marge : jamais de défilement du terminal
         var index = sessions.ToList().FindIndex(s => s.Id == v.SelectedId);
@@ -158,7 +158,7 @@ public sealed class DashboardRenderer
         var footer = new List<IRenderable>(status);
         if (HasNeeds(selected))
             footer.Add(new Markup($"[yellow]{Fmt.Safe($"▶ {selected!.Name} attend : {selected.Needs}", width - 1)}[/]"));
-        footer.AddRange(CompactKeyLines(v, sessions, width).Select(k => (IRenderable)new Markup(k)));
+        footer.AddRange(HelpLines(width, height, v.Inner, v.ShowAll, v.All.Count - sessions.Count, v.ReturnShortcut).Select(k => (IRenderable)new Markup(k)));
 
         // Lignes disponibles pour les sessions : hauteur - en-tête - titres de colonnes - pied de page - 1 de marge.
         var rows = Math.Max(1, height - 1 - 1 - footer.Count - 1);
@@ -178,23 +178,6 @@ public sealed class DashboardRenderer
         return new Rows(lines);
     }
 
-    private static IEnumerable<string> CompactKeyLines(DashboardView v, IReadOnlyList<SessionView> sessions, int width)
-    {
-        var hidden = v.All.Count - sessions.Count;
-        var hide = v.ShowAll ? "h masquer les vides" : hidden > 0 ? $"h vides (+{hidden})" : "h vides";
-        var back = $"retour : {v.ReturnShortcut}";
-        string Line(string text) => $"[grey]{Fmt.Safe(text, width - 1)}[/]";
-
-        if (width >= CompactSingleLineFooterWidth)
-        {
-            yield return Line($"↑↓ choisir  ⏎ basculer ({back})  n nouvelle  v détail  c /compact  x /clear  a agents  s envoyer  f fermer  {hide}  d densité  {Quit(v.Inner)}");
-            yield break;
-        }
-        yield return Line($"↑↓ choisir  ⏎ basculer ({back})  v détail  {Quit(v.Inner)}");
-        yield return Line("n nouvelle  s envoyer  c /compact  x /clear  f fermer  a agents");
-        yield return Line($"{hide}  d densité");
-    }
-
     // ---- lignes d'état et pied de page -----------------------------------------------------------------------------
 
     private static List<IRenderable> StatusLines(DashboardView v, IReadOnlyList<SessionView> sessions, int width)
@@ -210,40 +193,63 @@ public sealed class DashboardRenderer
         return lines;
     }
 
-    /// <summary>Touches groupées par thème (aéré) : la touche en couleur, le libellé atténué ; deux lignes si besoin.</summary>
-    // Dans la fenêtre 0 : q détache le client (tout continue de tourner), Q quitte le tableau de bord.
-    private static string Quit(bool inner) => inner ? "q détacher  Q quitter" : "q quitter";
+    /// <summary>Hauteur en dessous de laquelle l'aide se réduit à une ligne (« ? aide »).</summary>
+    public const int CollapsedHelpBelowHeight = 20;
 
-    public static List<string> FooterKeyLines(int width, string returnShortcut, bool inner = true)
+    private const int HelpLabelWidth = 10;
+    private const int HelpItemGap = 4;
+
+    private static readonly (string Key, string Label)[] NavigateItems =
+        [("↑↓", "choisir une session"), ("⏎", "ouvrir la session"), ("v", "détail"), ("a", "agents")];
+
+    private static readonly (string Key, string Label)[] ActItems =
+        [("n", "nouvelle session"), ("s", "envoyer un message"), ("c", "compacter (/compact)"), ("x", "vider (/clear)"), ("f", "fermer la session")];
+
+    /// <summary>
+    /// Aide explicite des touches, groupée par thème en colonnes alignées : la touche en couleur, son action en clair et atténuée.
+    /// Un groupe qui ne tient pas passe à la ligne sans jamais couper une paire touche + libellé. Sous
+    /// <see cref="CollapsedHelpBelowHeight"/> lignes, l'aide se réduit à « ? aide » (la touche ? affiche l'aide complète).
+    /// </summary>
+    public static List<string> HelpLines(int width, int height, bool inner, bool showAll, int hidden, string returnShortcut)
     {
         static string K(string key) => $"[cyan]{Markup.Escape(key)}[/]";
-        var groups = new List<(string Markup, int Plain)>
+        if (height < CollapsedHelpBelowHeight)
+            return [$"{K("?")} [grey]aide[/]   {K("⏎")} [grey]ouvrir[/]   {K("q")} [grey]{(inner ? "détacher" : "quitter")}[/]"];
+
+        var hide = showAll ? "masquer les sessions vides" : hidden > 0 ? $"sessions vides (+{hidden})" : "sessions vides";
+        var groups = new List<(string Name, (string Key, string Label)[] Items)>
         {
-            ($"[grey]Naviguer[/] {K("↑↓")} {K("⏎")} {K("v")} {K("a")}", "Naviguer ↑↓ ⏎ v a".Length),
-            ($"[grey]Agir[/] {K("n")} {K("s")} {K("c")} {K("x")} {K("f")}", "Agir n s c x f".Length),
-            ($"[grey]Afficher[/] {K("h")} {K("d")}", "Afficher h d".Length),
-            (inner ? $"{K("q")} [grey]détacher[/]  {K("Q")} [grey]quitter[/]" : $"{K("q")} [grey]quitter[/]",
-                inner ? "q détacher  Q quitter".Length : "q quitter".Length)
+            ("Naviguer", NavigateItems),
+            ("Agir", ActItems),
+            ("Afficher", [("h", hide), ("d", "densité aérée/compacte")])
         };
-        const string sep = "   [grey]│[/]   ";
-        const int sepLen = 7;
+        groups.Add(inner
+            ? ("tmux", [(returnShortcut, "revenir ici"), ("Ctrl+b n/p", "session suivante/précédente"),
+                        ("q", "quitter sans rien arrêter"), ("Q", "fermer le tableau de bord")])
+            : ("Quitter", [("q", "quitter le tableau de bord")]));
 
         var lines = new List<string>();
-        var current = "";
-        var currentLen = 0;
-        foreach (var (markup, plain) in groups)
+        foreach (var (name, items) in groups)
         {
-            if (current.Length > 0 && currentLen + sepLen + plain > width - 1)
+            var current = $"[grey]{name.PadRight(HelpLabelWidth)}[/]";
+            var currentLen = HelpLabelWidth;
+            var first = true;
+            foreach (var (key, label) in items)
             {
-                lines.Add(current);
-                current = "";
-                currentLen = 0;
+                var plain = key.Length + 1 + label.Length;
+                if (!first && currentLen + HelpItemGap + plain > width - 1)
+                {
+                    lines.Add(current);
+                    current = new string(' ', HelpLabelWidth); // suite alignée sous la première colonne
+                    currentLen = HelpLabelWidth;
+                    first = true;
+                }
+                current += (first ? "" : new string(' ', HelpItemGap)) + $"{K(key)} [grey]{Markup.Escape(label)}[/]";
+                currentLen += (first ? 0 : HelpItemGap) + plain;
+                first = false;
             }
-            current += (current.Length > 0 ? sep : "") + markup;
-            currentLen += (currentLen > 0 ? sepLen : 0) + plain;
+            lines.Add(current);
         }
-        lines.Add(current);
-        lines.Add($"[grey]⏎ basculer · retour : [/][cyan]{Markup.Escape(returnShortcut)}[/] [grey](tableau de bord)[/]");
         return lines;
     }
 }

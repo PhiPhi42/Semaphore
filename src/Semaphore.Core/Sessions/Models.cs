@@ -24,7 +24,9 @@ public sealed record SessionFile(
     DateTimeOffset? UpdatedAt,
     string? ProcStart = null,
     string? JobId = null,
-    string? NameSource = null);
+    string? NameSource = null,
+    long? NameSince = null,
+    bool HasFormerNames = false);
 
 /// <summary>Entrée de <c>claude agents --json</c>.</summary>
 public sealed record AgentEntry(
@@ -53,6 +55,12 @@ public sealed record SessionView
 
     /// <summary>Origine du nom (<c>user</c>, <c>peer</c>, <c>derived</c>…) : un nom « derived » est un nom automatique.</summary>
     public string? NameSource { get; init; }
+
+    /// <summary>Le nom affiché est celui de Claude Code (renommage de l'utilisateur) et non le nom mémorisé dans la fenêtre tmux.</summary>
+    public bool NameFromClaude { get; init; }
+
+    /// <summary>Valeur de <c>@sem-name</c> sur la fenêtre tmux, si elle existe.</summary>
+    public string? WindowSemName { get; init; }
 
     public required string Name { get; init; }
     public string? Cwd { get; init; }

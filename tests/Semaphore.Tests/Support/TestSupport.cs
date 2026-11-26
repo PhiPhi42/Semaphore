@@ -145,7 +145,14 @@ public sealed class FakeTmux : ITmux
     public List<string> GoTargets { get; } = [];
     public string NextTarget { get; set; } = "sem:9";
 
-    public IReadOnlyList<TmuxPane> ListPanes() => Panes;
+    public int ListCalls { get; private set; }
+    public Action<int>? OnListPanes { get; set; } // simule une fenêtre qui apparaît entre deux lectures
+    public IReadOnlyList<TmuxPane> ListPanes()
+    {
+        ListCalls++;
+        OnListPanes?.Invoke(ListCalls);
+        return Panes.ToList();
+    }
     public bool HasSession(string session) => Panes.Any(p => p.Session == session);
 
     public string CreateWindow(string session, string windowName, string workingDirectory, IReadOnlyList<string> command, int? index = null)
@@ -187,7 +194,13 @@ public sealed class FakeTmux : ITmux
     public List<string> Operations { get; } = []; // ordre des opérations : envois, fermetures
     public void KillWindow(string windowTarget) { Killed.Add(windowTarget); Operations.Add("kill:" + windowTarget); }
     public void RespawnPane(string paneId) => Respawned.Add(paneId);
-    public void SetWindowOption(string windowTarget, string option, string value) => WindowOptions.Add((windowTarget, option, value));
+    public void SetWindowOption(string windowTarget, string option, string value)
+    {
+        WindowOptions.Add((windowTarget, option, value));
+        if (option == "@sem-name") // le vrai tmux relit @sem-name au prochain list-panes
+            for (var i = 0; i < Panes.Count; i++)
+                if (Panes[i].WindowTarget == windowTarget) Panes[i] = Panes[i] with { SemName = value };
+    }
 }
 
 public sealed class FakeProcessTable : IProcessTable

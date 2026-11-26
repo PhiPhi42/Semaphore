@@ -282,17 +282,3 @@ public class TmuxControlPostTests
         Assert.Null(Assert.Single(Tmux.ParsePanes("sem\t1\t51\t%1\t0\tclaude\t\t\t\t0\tclaude\t\tGame\n")).SemRole);
     }
 }
-
-public class DashboardFooterTests
-{
-    [Fact]
-    public void Dans_la_fenetre_0_q_detache_et_Q_quitte()
-    {
-        var inner = string.Join(' ', DashboardRenderer.FooterKeyLines(140, "Ctrl+b 0", inner: true));
-        var outer = string.Join(' ', DashboardRenderer.FooterKeyLines(140, "Ctrl+b 0", inner: false));
-
-        Assert.Contains("détacher", inner);
-        Assert.DoesNotContain("détacher", outer);
-        Assert.Contains("Ctrl+b 0", inner);
-    }
-}

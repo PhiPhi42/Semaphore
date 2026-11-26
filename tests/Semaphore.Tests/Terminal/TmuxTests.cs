@@ -58,7 +58,7 @@ public class TmuxTests
         var call = Assert.Single(_runner.Calls);
         Assert.Equal(Bin, call.FileName);
         Assert.Equal(
-            ["list-panes", "-a", "-F", "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{pane_in_mode}\t#{pane_current_command}\t#{@sem-name}\t#{@sem-attach}\t#{@sem-session}\t#{pane_dead}\t#{pane_start_command}\t#{@sem-role}\t#{window_name}"],
+            ["list-panes", "-a", "-F", "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{pane_in_mode}\t#{pane_current_command}\t#{@sem-name}\t#{@sem-attach}\t#{@sem-session}\t#{pane_dead}\t#{pane_start_command}\t#{@sem-role}\t#{@sem-name-since}\t#{window_name}"],
             call.Args);
     }
 

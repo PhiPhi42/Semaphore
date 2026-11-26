@@ -162,14 +162,17 @@ public sealed class SessionCatalog
     {
         var cwd = file?.Cwd ?? agent?.Cwd;
         var kind = file?.Kind ?? agent?.Kind;
-        // Dans tmux, le nom choisi à la création (@sem-name) prime : Claude Code peut le remplacer (agent par défaut).
-        var name = FirstNonEmpty(pane?.SemName, file?.Name, agent?.Name) ?? Slug.ForDirectory(cwd);
+        var jobId = FirstNonEmpty(agent?.Id, file?.JobId);
+        var decision = SessionNaming.Resolve(pane?.SemName, pane?.SemNameSince, ClaudeNameOf(file, agent, jobId), Slug.ForDirectory(cwd));
+        var name = decision.Name;
 
         return new SessionView
         {
             Id = sessionId[..Math.Min(8, sessionId.Length)],
             SessionId = sessionId,
-            JobId = FirstNonEmpty(agent?.Id, file?.JobId),
+            JobId = jobId,
+            NameFromClaude = decision.FromClaude,
+            WindowSemName = pane?.SemName,
             ProcStart = file?.ProcStart,
             NameSource = file?.NameSource,
             Name = name,
@@ -221,6 +224,18 @@ public sealed class SessionCatalog
             UpdatedAt = view.UpdatedAt ?? stats?.LastAt,
             TranscriptPath = transcript
         };
+    }
+
+    /// <summary>Nom enregistré par Claude : fichier de session et, pour une session bg, état du démon (source la plus récente).</summary>
+    private ClaudeName ClaudeNameOf(SessionFile? file, AgentEntry? agent, string? jobId)
+    {
+        var fromFile = file is null
+            ? new ClaudeName(agent?.Name, null, 0, false)
+            : new ClaudeName(FirstNonEmpty(file.Name, agent?.Name), file.NameSource, file.NameSince ?? 0, file.HasFormerNames);
+        var job = _jobs?.Read(jobId);
+        return job is null || _jobs is null
+            ? fromFile
+            : SessionNaming.MostRecent(fromFile, new ClaudeName(job.Name, job.NameSource, 0, false), _jobs.LastWriteMs(jobId));
     }
 
     private static string? FirstNonEmpty(params string?[] values) => values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));

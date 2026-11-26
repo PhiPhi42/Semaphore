@@ -150,6 +150,7 @@ public class TmuxStatusTests
              "set-option", "-t", "=sem:", "status-right-length", "80", ";",
              "set-option", "-t", "=sem:", "status-right", " Ctrl+b d → retour à sem ", ";",
              "set-option", "-t", "=sem:", "status-right-style", "fg=colour180", ";",
+             "set-option", "-t", "=sem:", "mouse", "on", ";",
              "set-option", "-w", "-t", "=sem:0", "window-status-format", " #I #{?#{@sem-name},#{@sem-name},#W} ", ";",
              "set-option", "-w", "-t", "=sem:0", "window-status-current-format", "#[fg=colour235,bg=colour180,bold] #I #{?#{@sem-name},#{@sem-name},#W} #[default]", ";",
              "set-option", "-w", "-t", "=sem:3", "window-status-format", " #I #{?#{@sem-name},#{@sem-name},#W} ", ";",
@@ -324,7 +325,7 @@ public class DashboardRenderTests
         var sessions = Enumerable.Range(1, count)
             .Select(i => S(i, i > count - finished ? SessionState.Finished : i == 1 && needs != null ? SessionState.WaitingInput : SessionState.Idle, i == 1 ? needs : null))
             .ToList();
-        return new DashboardView(sessions, null, selected ?? sessions[0].Id, null, null, true, density, "Ctrl+b d", new DateTimeOffset(2026, 6, 15, 12, 0, 0, TimeSpan.Zero));
+        return new DashboardView(sessions, null, selected ?? sessions[0].Id, null, null, true, density, "Ctrl+b 0", new DateTimeOffset(2026, 6, 15, 12, 0, 0, TimeSpan.Zero), Inner: true);
     }
 
     private static string[] Render(DashboardRenderer renderer, DashboardView view, int width, int height)
@@ -395,7 +396,7 @@ public class DashboardRenderTests
         Assert.Contains("Sessions actives (3)", text);
         Assert.Contains("Terminées (1)", text);
         Assert.Contains("Sémaphore ", text);
-        Assert.Contains("retour : Ctrl+b d", text);
+        Assert.True(text.Contains("Ctrl+b 0 revenir ici"), text);
         var first = Array.FindIndex(lines, l => l.Contains("Sess 1"));
         Assert.True(string.IsNullOrWhiteSpace(lines[first + 1]));
         Assert.Contains("Sess 2", lines[first + 2]);
@@ -425,16 +426,5 @@ public class DashboardRenderTests
             Assert.Contains(lines, l => l.Contains("Sess 30"));
             Assert.True(lines.Length <= h - 1);
         }
-    }
-
-    [Fact]
-    public void Le_pied_de_page_aere_regroupe_les_touches_et_passe_sur_plusieurs_lignes_si_etroit()
-    {
-        var wide = DashboardRenderer.FooterKeyLines(140, "Ctrl+b d");
-        Assert.Equal(2, wide.Count); // touches + rappel du retour
-        Assert.Contains("Naviguer", wide[0]);
-        Assert.Contains("Ctrl+b d", wide[1]);
-
-        Assert.True(DashboardRenderer.FooterKeyLines(60, "Ctrl+b d").Count > 2);
     }
 }

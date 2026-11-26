@@ -5,7 +5,7 @@ using Semaphore.Core.Processes;
 public sealed record TmuxPane(
     string Session, int WindowIndex, string WindowName, string PaneId, int PanePid,
     string? CurrentCommand = null, bool InMode = false, string? SemName = null,
-    string? StartCommand = null, bool Dead = false, string? SemAttach = null, string? SemSession = null, string? SemRole = null)
+    string? StartCommand = null, bool Dead = false, string? SemAttach = null, string? SemSession = null, string? SemRole = null, long? SemNameSince = null)
 {
     /// <summary>Cible de fenêtre au format tmux (<c>session:index</c>).</summary>
     public string WindowTarget => $"{Session}:{WindowIndex}";
@@ -69,7 +69,7 @@ public interface ITmux
 
 public sealed class Tmux : ITmux
 {
-    private const string ListFormat = "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{pane_in_mode}\t#{pane_current_command}\t#{@sem-name}\t#{@sem-attach}\t#{@sem-session}\t#{pane_dead}\t#{pane_start_command}\t#{@sem-role}\t#{window_name}";
+    private const string ListFormat = "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{pane_in_mode}\t#{pane_current_command}\t#{@sem-name}\t#{@sem-attach}\t#{@sem-session}\t#{pane_dead}\t#{pane_start_command}\t#{@sem-role}\t#{@sem-name-since}\t#{window_name}";
     private const string TargetFormat = "#{session_name}:#{window_index}";
 
     private readonly IProcessRunner _runner;
@@ -102,9 +102,13 @@ public sealed class Tmux : ITmux
         var panes = new List<TmuxPane>();
         foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
-            var parts = line.TrimEnd('\r').Split('\t', 13);
+            var parts = line.TrimEnd('\r').Split('\t', 14);
             if (parts.Length < 5 || !int.TryParse(parts[1], out var index) || !int.TryParse(parts[2], out var pid)) continue;
-            if (parts.Length >= 13) // session, index, pid, pane_id, in_mode, commande, @sem-name, @sem-attach, @sem-session, dead, start_command, @sem-role, fenêtre
+            if (parts.Length >= 14) // session, index, pid, pane_id, in_mode, commande, @sem-name, @sem-attach, @sem-session, dead, start_command, @sem-role, @sem-name-since, fenêtre
+                panes.Add(new TmuxPane(parts[0], index, parts[13], parts[3], pid, parts[5], parts[4] == "1", NullIfEmpty(parts[6]),
+                    NullIfEmpty(parts[10]), parts[9] == "1", NullIfEmpty(parts[7]), NullIfEmpty(parts[8]), NullIfEmpty(parts[11]),
+                    long.TryParse(parts[12], out var since) ? since : null));
+            else if (parts.Length == 13) // avant @sem-name-since : session, index, pid, pane_id, in_mode, commande, @sem-name, @sem-attach, @sem-session, dead, start_command, @sem-role, fenêtre
                 panes.Add(new TmuxPane(parts[0], index, parts[12], parts[3], pid, parts[5], parts[4] == "1", NullIfEmpty(parts[6]),
                     NullIfEmpty(parts[10]), parts[9] == "1", NullIfEmpty(parts[7]), NullIfEmpty(parts[8]), NullIfEmpty(parts[11])));
             else if (parts.Length == 12) // avant @sem-role
@@ -147,6 +151,7 @@ public sealed class Tmux : ITmux
         Set("status-right-length", "80");
         Set("status-right", $" {hint} ");
         Set("status-right-style", "fg=colour180");
+        Set("mouse", "on"); // clic sur une fenêtre de la barre, molette ; propre à la session sem (jamais en global)
 
         // « window-status-format » est une option de fenêtre : on la règle sur chaque fenêtre de la session (jamais en global).
         var windows = _runner.Run(Binary, ["list-windows", "-t", target, "-F", "#{session_name}:#{window_index}"]);

@@ -49,6 +49,8 @@ dotnet tool install -g Semaphore.Tool --add-source ./nupkg   # mise à jour : do
 | `Ctrl+b d` | quitter tmux sans rien arrêter ; `sem` s'y rattache de nouveau |
 | `q` (tableau de bord) | détache le client, tout continue de tourner ; `Q` quitte le tableau de bord (avec confirmation) |
 
+La souris est activée pour la seule session `sem` : clic sur une fenêtre dans la barre du bas pour y aller, molette pour remonter l'historique (`q` pour en sortir) ; maintenir Option (iTerm2) ou Fn (Terminal) pour sélectionner du texte. `?` affiche l'aide complète des touches du tableau de bord.
+
 Une fenêtre déjà en position 0 est déplacée, jamais fermée ; les nouvelles sessions ne prennent jamais l'index 0.
 
 Commandes (`<s>` = id court, préfixe de sessionId, nom de fenêtre ou partie du nom) :
