@@ -47,7 +47,7 @@ internal sealed class HostLog : IDisposable
 }
 
 /// <summary>
-/// Processus de l'hôte de sessions (<c>sem host</c>) : instance unique par utilisateur (verrou sur le fichier pid), détaché du terminal,
+/// Processus de l'hôte de sessions (<c>sem host</c>) : instance unique par utilisateur (verrou sur <c>host.lock</c>), détaché du terminal,
 /// journal dans <c>host.log</c>, arrêt automatique après inactivité.
 /// </summary>
 public static class HostDaemon
@@ -64,23 +64,11 @@ public static class HostDaemon
         Console.SetError(log.Writer);
         if (!OperatingSystem.IsWindows()) DetachFromTerminal(log);
 
-        FileStream lockFile;
-        try
-        {
-            // Verrou exclusif tenu pendant toute la vie du processus, libéré par le système à sa mort : plus fiable qu'un pid périmé.
-            // Le fichier pid, lui, reste lisible par tout le monde.
-            lockFile = new FileStream(paths.LockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        }
-        catch (IOException)
-        {
-            log.Write("Un hôte est déjà actif : ce processus s'arrête.");
-            return 0;
-        }
+        var lockFile = AcquireLock(paths, log);
+        if (lockFile is null) return 0;
 
         using (lockFile)
         {
-            File.WriteAllText(paths.PidFile, Environment.ProcessId.ToString());
-
             AppDomain.CurrentDomain.UnhandledException += (_, e) => log.Write($"Exception non gérée : {e.ExceptionObject}");
             TaskScheduler.UnobservedTaskException += (_, e) =>
             {
@@ -105,16 +93,41 @@ public static class HostDaemon
                 return 1;
             }
             host.Stopped.Wait();
-            try
-            {
-                File.Delete(paths.PidFile);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // sera réécrit au prochain démarrage
-            }
             return 0;
         }
+    }
+
+    /// <summary>
+    /// Verrou exclusif tenu pendant toute la vie du processus, libéré par le système à sa mort. Un hôte qui s'éteint à l'instant même où un autre
+    /// démarre rend le verrou dans un délai court : on réessaie ~2 s avant de conclure qu'un hôte est actif. Null : un hôte répond (rien à faire) ;
+    /// toute autre erreur (droits, disque) est journalisée comme telle et fait échouer le démarrage.
+    /// </summary>
+    private static FileStream? AcquireLock(HostPaths paths, HostLog log)
+    {
+        const int Attempts = 20;
+        Exception? last = null;
+        for (var attempt = 0; attempt < Attempts; attempt++)
+        {
+            try
+            {
+                return new FileStream(paths.LockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw new SemException($"Verrou de l'hôte inaccessible ({paths.LockFile}) : {ex.Message}", ex);
+            }
+            catch (IOException ex)
+            {
+                last = ex; // verrou tenu par un autre processus, ou erreur d'entrée-sortie : on le saura à la fin
+                Thread.Sleep(100);
+            }
+        }
+        if (HostClient.CanConnect(paths.SocketPath))
+        {
+            log.Write("Un hôte est déjà actif : ce processus s'arrête.");
+            return null;
+        }
+        throw new SemException($"Verrou de l'hôte impossible à prendre alors qu'aucun hôte ne répond ({paths.LockFile}) : {last?.Message}", last!);
     }
 
     // Unix : le terminal qui a lancé l'hôte peut se fermer sans l'atteindre (nouvelle session, SIGHUP ignoré, flux standard dans le journal).

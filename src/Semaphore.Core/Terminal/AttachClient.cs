@@ -43,8 +43,11 @@ public enum AttachExit
     /// <summary>La session a été fermée (<c>close</c>).</summary>
     Closed,
 
-    /// <summary>La connexion à l'hôte a été perdue.</summary>
-    HostLost
+    /// <summary>La connexion à l'hôte a été perdue (ou le relais d'entrée a échoué).</summary>
+    HostLost,
+
+    /// <summary>L'hôte a coupé l'attache : l'affichage ne suivait plus la sortie de la session (qui continue).</summary>
+    TooSlow
 }
 
 /// <summary>Issue d'une attache : pourquoi elle s'est terminée, sur quelle session, avec le message à montrer à l'utilisateur.</summary>
@@ -62,10 +65,11 @@ public sealed record AttachResult(AttachExit Exit, string Target, string? Messag
 /// </summary>
 public sealed class AttachClient
 {
-    /// <summary>Souris (1000, 1002, 1003, 1006), collage entre crochets (2004), curseur visible, puis titre « sem ». Pas de 1049 ici : quitter l'écran alternatif
+    /// <summary>Souris (1000, 1002, 1003, 1006), collage entre crochets (2004), suivi du focus (1004), protocoles clavier (kitty : dépile et remet à zéro
+    /// les drapeaux ; modifyOtherKeys à 0), curseur visible, puis titre « sem ». Pas de 1049 ici : quitter l'écran alternatif
     /// est l'affaire de <see cref="Run"/>, à la sortie définitive seulement (voir <see cref="AfterReset"/>).</summary>
     internal const string ResetModes =
-        "\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?2004l\u001b[?25h\u001b]0;sem\u0007";
+        "\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?2004l\u001b[?1004l\u001b[<9u\u001b[=0u\u001b[>4;0m\u001b[?25h\u001b]0;sem\u0007";
 
     internal const string AfterReset = "\u001b[?1049h";
 
@@ -237,6 +241,11 @@ public sealed class AttachClient
         {
             // la lecture des trames décide de l'issue
         }
+        catch (Exception ex)
+        {
+            // Aucune exception ne doit tuer le fil en silence : l'attache serait figée, sans entrée. On la termine proprement.
+            decide(new Step(new AttachResult(AttachExit.HostLost, target, $"Le relais du clavier a échoué ({ex.GetType().Name} : {ex.Message})."), null));
+        }
     }
 
     private Step? Command(char command, string target)
@@ -256,7 +265,15 @@ public sealed class AttachClient
     /// <summary>Session suivante ou précédente du même groupe, par rang ; ni le tableau de bord ni les sessions terminées ne comptent.</summary>
     private string? Neighbor(string target, bool forward)
     {
-        var sessions = _list();
+        IReadOnlyList<HostedSession> sessions;
+        try
+        {
+            sessions = _list();
+        }
+        catch (Exception ex) when (ex is SemException or IOException or ObjectDisposedException)
+        {
+            return null; // hôte momentanément injoignable : la touche est ignorée, l'attache continue
+        }
         var current = sessions.FirstOrDefault(s => s.Target == target || s.Id == target);
         if (current is null) return null;
         var candidates = sessions.Where(s => s.Group == current.Group && !s.IsDashboard() && (!s.Exited || s.Id == current.Id))
@@ -273,6 +290,8 @@ public sealed class AttachClient
         HostEvent.Replaced => new AttachResult(AttachExit.Replaced, target,
             $"« {name} » est maintenant affichée dans un autre terminal (une seule attache par session)."),
         HostEvent.Closed => new AttachResult(AttachExit.Closed, target, $"« {name} » a été fermée."),
+        HostEvent.Slow => new AttachResult(AttachExit.TooSlow, target,
+            $"L'affichage ne suivait plus la sortie de « {name} » : l'hôte a coupé l'attache. La session continue, rouvrez-la."),
         _ => null
     };
 

@@ -18,6 +18,15 @@ public sealed record HostOptions(string SocketPath)
 
     /// <summary>Version de sem, renvoyée par <c>ping</c>.</summary>
     public string Version { get; init; } = "";
+
+    /// <summary>Sortie en attente d'un client attaché au-delà de laquelle il est déconnecté (il ne lit plus). La session, elle, continue.</summary>
+    public long MaxQueuedBytes { get; init; } = 4 * 1024 * 1024;
+
+    /// <summary>Délai maximal d'envoi d'une trame à un client avant de le déconnecter.</summary>
+    public TimeSpan SendTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Délai maximal d'une écriture dans l'entrée d'une session (enfant qui ne lit plus) avant de répondre par une erreur.</summary>
+    public TimeSpan InputDeadline { get; init; } = TimeSpan.FromSeconds(5);
 }
 
 /// <summary>
@@ -25,6 +34,9 @@ public sealed record HostOptions(string SocketPath)
 /// Une exception sur une session ou une connexion est journalisée et ne touche jamais l'hôte ni les autres sessions.
 /// S'arrête seul après <see cref="HostOptions.IdleTimeout"/> sans session ni client.
 /// </summary>
+/// <summary>Création refusée parce que l'hôte s'arrête.</summary>
+internal sealed class HostStoppingException : Exception;
+
 public sealed class SessionHost : IDisposable
 {
     private readonly HostOptions _options;
@@ -86,12 +98,21 @@ public sealed class SessionHost : IDisposable
 
     public void Stop()
     {
-        List<HostSession> sessions;
-        List<HostConnection> connections;
         lock (_gate)
         {
             if (_stopping) return;
             _stopping = true;
+        }
+        FinishStop();
+    }
+
+    // L'arrêt est décidé (et _stopping posé) par l'appelant sous le verrou de l'hôte : ensuite plus aucune création n'est acceptée.
+    private void FinishStop()
+    {
+        List<HostSession> sessions;
+        List<HostConnection> connections;
+        lock (_gate)
+        {
             sessions = [.. _sessions];
             connections = [.. _connections];
         }
@@ -113,6 +134,7 @@ public sealed class SessionHost : IDisposable
         {
             // un enfant qui ne répond plus ne retarde pas l'arrêt
         }
+        foreach (var connection in connections) Guarded(() => connection.Drain(TimeSpan.FromMilliseconds(300))); // laisse partir les événements de fin
         foreach (var connection in connections) Guarded(connection.Dispose);
         try
         {
@@ -149,7 +171,7 @@ public sealed class SessionHost : IDisposable
             try
             {
                 var socket = await listener.AcceptAsync(_cts.Token).ConfigureAwait(false);
-                var connection = new HostConnection(this, socket);
+                var connection = new HostConnection(this, socket, _options.MaxQueuedBytes, _options.SendTimeout);
                 lock (_gate)
                 {
                     if (_stopping)
@@ -188,13 +210,17 @@ public sealed class SessionHost : IDisposable
         {
             while (await timer.WaitForNextTickAsync(_cts.Token).ConfigureAwait(false))
             {
+                // Décision et drapeau dans le même verrou : une création qui arrive après est refusée (le client relance un hôte).
                 bool idle;
                 lock (_gate)
-                    idle = _sessions.Count == 0 && _connections.Count == 0
+                {
+                    idle = !_stopping && _sessions.Count == 0 && _connections.Count == 0
                         && TimeSpan.FromMilliseconds(Environment.TickCount64 - Interlocked.Read(ref _lastActivity)) >= _options.IdleTimeout;
+                    if (idle) _stopping = true;
+                }
                 if (!idle) continue;
                 Log("Aucune session ni client : arrêt de l'hôte.");
-                Stop();
+                FinishStop();
                 return;
             }
         }
@@ -238,6 +264,10 @@ public sealed class SessionHost : IDisposable
                 _ => Refused("unknown", $"Opération inconnue : {request.Op}")
             };
         }
+        catch (HostStoppingException)
+        {
+            return Refused(HostProtocol.StoppingCode, "L'hôte s'arrête : réessayez, un nouvel hôte sera démarré.");
+        }
         catch (SemException ex)
         {
             return Refused("error", ex.Message);
@@ -280,13 +310,13 @@ public sealed class SessionHost : IDisposable
 
         lock (_gate)
         {
-            if (_stopping) throw new SemException("L'hôte s'arrête.");
+            if (_stopping) throw new HostStoppingException();
             var position = request.Position ?? FirstFreePosition(group);
             if (position < 0) throw new SemException("Rang de session invalide.");
             if (IsTaken(group, position)) throw new SemException($"Le rang {position} est déjà pris dans « {group} ».");
 
             var session = new HostSession($"s{++_nextId}", group, position, TextSanitizer.StripControl(request.Title), request.Cwd, request.Command,
-                request.Env, request.Cols, request.Rows, Log);
+                request.Env, request.Cols, request.Rows, Log, _options.InputDeadline);
             session.StartPty(_options.PtyFactory);
             _sessions.Add(session);
             Touch();

@@ -22,9 +22,9 @@ Le reste (lecture de `~/.claude`, statistiques, ligne d'état) se porte sans dif
 
 - **`sem host`** : processus détaché du terminal (Windows : `DETACHED_PROCESS` ; Unix : `posix_spawn` avec nouvelle session,
   `setsid` et SIGHUP ignoré), démarré à la demande par `sem`, arrêté après 30 s sans session ni client. Instance unique
-  (verrou sur `host.lock`, pid dans `host.pid`, journal `host.log`, dans `~/.cache/semaphore/`). Il possède un pseudo-terminal
+  (verrou sur `host.lock`, journal `host.log`, dans `~/.cache/semaphore/`). Il possède un pseudo-terminal
   par session : ConPTY sous Windows, pty Unix ailleurs. Une session terminée reste listée (comme `remain-on-exit`) jusqu'à `close`.
-- **IPC** : socket de domaine Unix (`host.sock`, droits 0600 ; repli court dans le dossier temporaire si le chemin dépasse 100 octets).
+- **IPC** : socket de domaine Unix (`host.sock`, droits 0600 ; si le chemin dépasse 100 octets, repli dans `$XDG_RUNTIME_DIR` ou `/tmp/sem-<uid>/`). Dossier et socket sont vérifiés avant chaque connexion (à nous, 0700, pas un lien symbolique).
   Trames préfixées par leur longueur (5 octets d'en-tête), messages JSON versionnés pour `list`, `create`, `write`, `writeLine`,
   `resize`, `rename`, `setMetadata`, `move`, `restart`, `close`, `ping`, `shutdown`, plus `attach`/`detach` et les trames
   binaires d'entrée et de sortie. Une seule attache par session : la nouvelle remplace l'ancienne.

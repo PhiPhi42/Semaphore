@@ -326,4 +326,93 @@ public class AttachClientTests
         Assert.True(refused.Terminal.RawRestored);
         Assert.Contains("\u001b[?25h", refused.Terminal.Output);
     }
+
+    [Fact]
+    public void Un_client_trop_lent_coupe_par_l_hote_revient_au_tableau_de_bord_avec_un_message_juste()
+    {
+        var rig = new Rig();
+        var channel = rig.Prepare();
+        var run = new RunningAttach(rig.Client(), "sem:1");
+        WaitForRequests(channel, 3);
+
+        channel.Event(HostEvent.Slow);
+
+        var result = run.Result;
+        Assert.Equal(AttachExit.TooSlow, result.Exit);
+        Assert.Contains("ne suivait plus", result.Message);
+        Assert.DoesNotContain("ne répond plus", result.Message); // pas « l'hôte ne répond plus »
+        Assert.True(rig.Terminal.RawRestored);
+    }
+
+    [Fact]
+    public void Une_liste_de_sessions_en_echec_pendant_N_n_interrompt_pas_l_attache()
+    {
+        var rig = new Rig();
+        var channel = rig.Prepare();
+        var calls = 0;
+        var run = new RunningAttach(rig.Client(() => ++calls == 1 ? Sessions : throw new SemException("hôte injoignable")), "sem:1");
+        WaitForRequests(channel, 3);
+
+        rig.Terminal.Type("\u0002n");
+        rig.Terminal.Type("ok");
+        WaitForInput(channel, "ok"); // la touche est ignorée, l'attache continue
+        rig.Terminal.Type("\u0002d");
+
+        Assert.Equal(AttachExit.Detached, run.Result.Exit);
+        Assert.Single(rig.Channels);
+    }
+
+    [Fact]
+    public void Une_exception_inattendue_du_fil_d_entree_termine_l_attache_et_restaure_le_terminal()
+    {
+        var rig = new Rig();
+        var channel = rig.Prepare();
+        channel.FailInput = new InvalidOperationException("panne simulée");
+        var run = new RunningAttach(rig.Client(), "sem:1");
+        WaitForRequests(channel, 3);
+
+        rig.Terminal.Type("a");
+
+        var result = run.Result;
+        Assert.Equal(AttachExit.HostLost, result.Exit);
+        Assert.Contains("panne simulée", result.Message);
+        Assert.True(rig.Terminal.RawRestored);
+        Assert.Equal([true], rig.Terminal.AlternateScreenChanges); // retour au tableau de bord : on reste en écran alternatif
+    }
+
+    [Fact]
+    public void Les_modes_clavier_et_le_suivi_du_focus_sont_remis_a_zero_a_la_sortie()
+    {
+        var rig = new Rig();
+        var channel = rig.Prepare();
+        var run = new RunningAttach(rig.Client(), "sem:1");
+        WaitForRequests(channel, 3);
+
+        rig.Terminal.Type("\u0002d");
+        _ = run.Result;
+
+        var output = rig.Terminal.Output;
+        Assert.Contains("\u001b[<9u", output);   // kitty : dépile les niveaux
+        Assert.Contains("\u001b[=0u", output);   // kitty : drapeaux à zéro
+        Assert.Contains("\u001b[>4;0m", output); // modifyOtherKeys à 0
+        Assert.Contains("\u001b[?1004l", output); // suivi du focus
+    }
+
+    [Fact]
+    public void Ctrl_b_encode_par_kitty_fonctionne_dans_la_boucle_d_attache()
+    {
+        var rig = new Rig();
+        var channel = rig.Prepare();
+        var run = new RunningAttach(rig.Client(), "sem:1");
+        WaitForRequests(channel, 3);
+
+        rig.Terminal.Type("\u001b[98;5u");
+        rig.Terminal.Type("\u001b[98;5u"); // Ctrl+b Ctrl+b : la séquence d'origine est transmise
+        WaitForInput(channel, "\u001b[98;5u");
+        rig.Terminal.Type("\u001b[98;5u");
+        rig.Terminal.Type("\u001b[100u"); // d encodé
+
+        Assert.Equal(AttachExit.Detached, run.Result.Exit);
+        Assert.Equal("\u001b[98;5u", Encoding.UTF8.GetString(channel.Inputs));
+    }
 }

@@ -117,6 +117,9 @@ internal sealed class FakeChannel : IHostChannel
 
     internal bool Disposed { get; private set; }
 
+    /// <summary>Exception levée à chaque envoi d'entrée (simule une panne du relais).</summary>
+    internal Exception? FailInput { get; set; }
+
     internal IReadOnlyList<HostRequest> Requests
     {
         get
@@ -143,6 +146,7 @@ internal sealed class FakeChannel : IHostChannel
 
     public void SendInput(ReadOnlySpan<byte> data)
     {
+        if (FailInput is { } failure) throw failure;
         lock (_lock) _inputs.AddRange(data.ToArray());
     }
 

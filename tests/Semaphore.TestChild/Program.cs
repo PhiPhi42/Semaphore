@@ -3,6 +3,7 @@ using Microsoft.Win32.SafeHandles;
 
 // Faux programme console des tests de l'hôte de sessions. Il lit des lignes sur son entrée (un terminal) et répond :
 //   size        -> « SIZE <colonnes>x<lignes> » (taille du terminal perçue par l'enfant)
+//   flood <N>   -> N lignes de 100 caractères d'un seul bloc (sortie abondante)
 //   winch       -> « WINCH <n> » (Unix : SIGWINCH reçus)
 //   tty         ->« TTY <entrée est un terminal> <sortie est un terminal> »
 //   env <NOM>   -> « ENV <NOM>=<valeur> »
@@ -73,6 +74,13 @@ void Handle(string text)
     {
         case "size":
             Say(TerminalSize());
+            break;
+        case "flood" when parts.Length == 2 && int.TryParse(parts[1], out var lines):
+            var block = new StringBuilder();
+            for (var i = 0; i < lines; i++) block.Append("FLOOD ").Append(i).Append(' ').Append('x', 90).Append('\n');
+            stdout.Write(Encoding.UTF8.GetBytes(block.ToString()));
+            stdout.Flush();
+            Say("FLOODED");
             break;
         case "winch":
             Say($"WINCH {Volatile.Read(ref winches)}");

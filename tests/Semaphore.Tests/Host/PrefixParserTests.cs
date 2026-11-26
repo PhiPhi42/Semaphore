@@ -150,4 +150,109 @@ public class PrefixParserTests
 
         Assert.Equal("d", Commands(events));
     }
+
+    [Theory]
+    [InlineData("\u001b[98;5u")]       // kitty (CSI u) : Ctrl+b
+    [InlineData("\u001b[98;5:1u")]     // avec type d'événement (appui)
+    [InlineData("\u001b[98;5:2u")]     // répétition
+    [InlineData("\u001b[98;69u")]      // Ctrl + Verr. num (128) + Verr. maj (64) : les verrous ne comptent pas
+    [InlineData("\u001b[98;5;98u")]    // avec le texte associé
+    [InlineData("\u001b[27;5;98~")]    // modifyOtherKeys
+    public void Ctrl_b_encode_par_les_protocoles_clavier_est_le_prefixe(string encoded)
+    {
+        var parser = new PrefixParser();
+
+        var press = Feed(parser, encoded);
+        var command = Feed(parser, "d");
+
+        Assert.Empty(press); // ni transmis à la session, ni commande tant que la suite n'est pas là
+        Assert.Equal("d", Commands(command));
+        Assert.Equal("", Forwarded(command));
+    }
+
+    [Theory]
+    [InlineData("\u001b[100u", 'd')]
+    [InlineData("\u001b[48u", '0')]
+    [InlineData("\u001b[110;1u", 'n')]
+    [InlineData("\u001b[112;1:1u", 'p')]
+    [InlineData("\u001b[27;1;100~", 'd')]
+    public void Les_commandes_encodees_apres_le_prefixe_sont_reconnues(string key, char expected)
+    {
+        var parser = new PrefixParser();
+
+        Feed(parser, "\u001b[98;5u");
+        var events = Feed(parser, key);
+
+        var only = Assert.Single(events);
+        Assert.Equal((PrefixEventKind.Command, expected), (only.Kind, only.Command));
+    }
+
+    [Theory]
+    [InlineData("\u001b[98;5u")]
+    [InlineData("\u001b[27;5;98~")]
+    public void Ctrl_b_Ctrl_b_encode_renvoie_la_sequence_encodee_d_origine(string encoded)
+    {
+        var parser = new PrefixParser();
+
+        Feed(parser, encoded);
+        var again = Feed(parser, encoded);
+
+        Assert.Equal(encoded, Forwarded(again));
+        Assert.Equal("", Commands(again));
+        Assert.Equal("d", Commands(Feed(parser, "\u0002d"))); // et le préfixe fonctionne de nouveau
+    }
+
+    [Fact]
+    public void Le_relachement_de_la_touche_prefixe_est_avale_sans_annuler_le_prefixe()
+    {
+        var parser = new PrefixParser();
+
+        var first = Feed(parser, "\u001b[98;5:1u\u001b[98;5:3u"); // appui puis relâchement (événements de touche activés)
+        var command = Feed(parser, "\u001b[100;1:1u\u001b[100;1:3u");
+        var released = Feed(parser, "\u001b[98;5:3u");
+
+        Assert.Empty(first);
+        Assert.Equal("d", Commands(command));
+        Assert.Empty(released);
+    }
+
+    [Theory]
+    [InlineData("\u001b[98;3u")]   // Alt+b
+    [InlineData("\u001b[98u")]     // b seul
+    [InlineData("\u001b[99;5u")]   // Ctrl+c
+    [InlineData("\u001b[66;5u")]   // Ctrl+Maj+b ? (code 66 = B)
+    [InlineData("\u001b[27;5;99~")]
+    [InlineData("\u001b[1;5A")]    // Ctrl+flèche
+    [InlineData("\u001b[?u")]      // réponse d'interrogation kitty
+    public void Les_autres_touches_encodees_passent_intactes(string sequence)
+    {
+        var events = Feed(new PrefixParser(), "a" + sequence + "b");
+
+        Assert.Equal("a" + sequence + "b", Forwarded(events));
+        Assert.Equal("", Commands(events));
+    }
+
+    [Fact]
+    public void Une_touche_encodee_inconnue_apres_le_prefixe_est_ignoree_en_entier()
+    {
+        var parser = new PrefixParser();
+
+        Feed(parser, "\u001b[98;5u");
+        var events = Feed(parser, "\u001b[120;1uok"); // x encodé
+
+        Assert.Equal("ok", Forwarded(events));
+        Assert.Equal("", Commands(events));
+    }
+
+    [Fact]
+    public void Un_prefixe_encode_coupe_entre_deux_blocs_n_est_pas_confondu_avec_une_sequence_ordinaire()
+    {
+        var parser = new PrefixParser();
+
+        var first = Feed(parser, "\u001b[98;");
+        var second = Feed(parser, "5ud");
+
+        // Coupé après « ESC[98; » : la séquence est partie au fil de l'eau (cas rare), jamais interprétée à moitié.
+        Assert.Equal("\u001b[98;5u", Forwarded(first) + Forwarded(second).Substring(0, 2));
+    }
 }

@@ -4,26 +4,33 @@ using System.Text.Json;
 namespace Semaphore.Core.Host;
 
 /// <summary>
-/// Connexion d'un client à l'hôte, servie par un thread dédié : requêtes JSON en série, et, après <c>attach</c>, flux d'entrée
-/// du client vers la session et flux de sortie de la session vers le client. Les écritures sont sérialisées.
+/// Connexion d'un client à l'hôte, servie par un thread dédié : requêtes JSON en série, et, après <c>attach</c>, flux d'entrée du client vers
+/// la session. La sortie de la session et les événements passent par une file bornée vidée par un fil d'écriture propre à la connexion : la
+/// pompe du pseudo-terminal ne bloque jamais sur un client lent. Quand la file dépasse son seuil, la sortie en attente est abandonnée, un
+/// événement <see cref="HostEvent.Slow"/> est envoyé et la connexion est fermée ; la session, elle, continue.
 /// </summary>
 internal sealed class HostConnection : IDisposable
 {
-    private static readonly TimeSpan SendTimeout = TimeSpan.FromSeconds(10);
-
     private readonly SessionHost _host;
     private readonly Socket _socket;
     private readonly NetworkStream _stream;
-    private readonly object _writeLock = new();
+    private readonly object _writeLock = new(); // une trame à la fois sur la socket (réponses directes et fil d'écriture)
+    private readonly object _queueLock = new();
+    private readonly Queue<byte[]> _queue = new();
+    private readonly long _maxQueuedBytes;
+    private long _queuedBytes;
+    private bool _closing; // plus rien n'est accepté ; le fil d'écriture vide ce qui reste puis ferme
     private HostSession? _attachedTo;
     private int _disposed;
 
-    internal HostConnection(SessionHost host, Socket socket)
+    internal HostConnection(SessionHost host, Socket socket, long maxQueuedBytes, TimeSpan sendTimeout)
     {
         _host = host;
         _socket = socket;
-        _socket.SendTimeout = (int)SendTimeout.TotalMilliseconds;
+        _maxQueuedBytes = maxQueuedBytes;
+        _socket.SendTimeout = (int)sendTimeout.TotalMilliseconds;
         _stream = new NetworkStream(socket, ownsSocket: false);
+        new Thread(WriteLoop) { IsBackground = true, Name = "sem-host-ecriture" }.Start();
     }
 
     /// <summary>Session à laquelle cette connexion est attachée (ses trames d'entrée lui sont destinées).</summary>
@@ -33,11 +40,17 @@ internal sealed class HostConnection : IDisposable
         set => Volatile.Write(ref _attachedTo, value);
     }
 
+    /// <summary>Retire l'attache si c'est encore à <paramref name="session"/> (une attache remplacée ne doit plus écrire dans la session).</summary>
+    internal void ClearAttachment(HostSession session)
+    {
+        if (ReferenceEquals(AttachedTo, session)) AttachedTo = null;
+    }
+
     internal void Serve()
     {
         try
         {
-            while (Volatile.Read(ref _disposed) == 0 && HostProtocol.ReadFrame(_stream) is { } frame)
+            while (Volatile.Read(ref _disposed) == 0 && HostProtocol.ReadFrame(_stream, HostProtocol.MaxRequestPayload) is { } frame)
             {
                 switch (frame.Type)
                 {
@@ -47,7 +60,8 @@ internal sealed class HostConnection : IDisposable
                     case FrameType.Input:
                         try
                         {
-                            AttachedTo?.WriteInput(frame.Payload);
+                            // Seule l'attache courante écrit : une attache remplacée ou coupée pour lenteur n'est plus écoutée.
+                            if (AttachedTo is { } session && session.IsAttachedTo(this)) session.WriteInput(frame.Payload);
                         }
                         catch (SemException)
                         {
@@ -93,45 +107,100 @@ internal sealed class HostConnection : IDisposable
         if (_host.Handle(request, this) is { } response) SendResponse(response);
     }
 
+    /// <summary>Réponse à une requête : écrite tout de suite (le client l'attend), avant toute sortie mise en file.</summary>
     internal void SendResponse(HostResponse response)
     {
-        lock (_writeLock)
-            HostProtocol.WriteJson(_stream, FrameType.Response, response, HostJson.Default.HostResponse);
+        var frame = HostProtocol.BuildFrame(FrameType.Response, JsonSerializer.SerializeToUtf8Bytes(response, HostJson.Default.HostResponse));
+        lock (_writeLock) _stream.Write(frame);
     }
 
     internal void SendEvent(string kind, int? exitCode) =>
-        TrySend(() => HostProtocol.WriteJson(_stream, FrameType.Event, new HostEvent { Kind = kind, ExitCode = exitCode }, HostJson.Default.HostEvent));
+        Enqueue(HostProtocol.BuildFrame(FrameType.Event, JsonSerializer.SerializeToUtf8Bytes(new HostEvent { Kind = kind, ExitCode = exitCode }, HostJson.Default.HostEvent)),
+            isOutput: false);
 
-    /// <summary>Envoie une trame ; faux (et connexion fermée) si le client ne la reçoit pas.</summary>
-    internal bool TrySendFrame(FrameType type, ReadOnlySpan<byte> payload)
+    /// <summary>Met une trame de sortie en file ; faux si le client est trop lent (connexion coupée) ou parti.</summary>
+    internal bool TrySendFrame(FrameType type, ReadOnlySpan<byte> payload) => Enqueue(HostProtocol.BuildFrame(type, payload), isOutput: true);
+
+    private bool Enqueue(byte[] frame, bool isOutput)
     {
-        try
+        lock (_queueLock)
         {
-            lock (_writeLock) HostProtocol.WriteFrame(_stream, type, payload);
+            if (_closing) return false;
+            if (isOutput && _queuedBytes + frame.Length > _maxQueuedBytes)
+            {
+                // Client qui ne lit plus : on jette ce qui attend, on le prévient (si sa socket se débloque un jour) et on ferme.
+                _host.Log($"Client trop lent ({_queuedBytes} octets en attente) : déconnecté.");
+                _queue.Clear();
+                _queue.Enqueue(HostProtocol.BuildFrame(FrameType.Event,
+                    JsonSerializer.SerializeToUtf8Bytes(new HostEvent { Kind = HostEvent.Slow }, HostJson.Default.HostEvent)));
+                _queuedBytes = 0;
+                _closing = true;
+                Monitor.PulseAll(_queueLock);
+                return false;
+            }
+            _queue.Enqueue(frame);
+            _queuedBytes += frame.Length;
+            Monitor.PulseAll(_queueLock);
             return true;
-        }
-        catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException)
-        {
-            Dispose();
-            return false;
         }
     }
 
-    private void TrySend(Action write)
+    private void WriteLoop()
     {
         try
         {
-            lock (_writeLock) write();
+            while (true)
+            {
+                byte[] frame;
+                lock (_queueLock)
+                {
+                    while (_queue.Count == 0)
+                    {
+                        if (_closing) return; // vidée : fin
+                        Monitor.Wait(_queueLock);
+                    }
+                    frame = _queue.Dequeue();
+                    _queuedBytes -= frame.Length;
+                }
+                lock (_writeLock) _stream.Write(frame);
+            }
         }
         catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException)
         {
+            // client parti, ou bloqué au-delà de l'échéance d'envoi
+        }
+        catch (Exception ex)
+        {
+            _host.Log($"Erreur inattendue du fil d'écriture ({ex})");
+        }
+        finally
+        {
             Dispose();
+        }
+    }
+
+    /// <summary>Attend (au plus <paramref name="timeout"/>) que le fil d'écriture ait vidé la file.</summary>
+    internal void Drain(TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            lock (_queueLock)
+                if (_queue.Count == 0) return;
+            Thread.Sleep(10);
         }
     }
 
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        lock (_queueLock)
+        {
+            _closing = true;
+            _queue.Clear();
+            _queuedBytes = 0;
+            Monitor.PulseAll(_queueLock);
+        }
         AttachedTo?.Detach(this);
         try
         {

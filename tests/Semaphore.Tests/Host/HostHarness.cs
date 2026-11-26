@@ -149,11 +149,12 @@ internal static class TestChild
 /// <summary>Hôte réel (pseudo-terminaux compris) dans le processus de test, sur une socket temporaire, avec son client.</summary>
 internal sealed class HostHarness : IDisposable
 {
-    internal HostHarness(TimeSpan? idle = null)
+    internal HostHarness(TimeSpan? idle = null, Func<HostOptions, HostOptions>? configure = null)
     {
         Dir = TestChild.NewTempDir();
         SocketPath = Path.Combine(Dir, "h.sock");
-        Host = new SessionHost(new HostOptions(SocketPath) { IdleTimeout = idle ?? TimeSpan.Zero, Version = "test" });
+        var options = new HostOptions(SocketPath) { IdleTimeout = idle ?? TimeSpan.Zero, Version = "test" };
+        Host = new SessionHost(configure?.Invoke(options) ?? options);
         Host.Start();
         Client = new HostClient(SocketPath);
         Backend = new NativeSessionBackend(Client);

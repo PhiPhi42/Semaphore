@@ -29,7 +29,28 @@ public sealed class ConsoleAttachTerminal : IAttachTerminal
         }
     }
 
-    public IDisposable EnterRawMode() => OperatingSystem.IsWindows() ? WindowsConsole.EnterRaw() : UnixTerminal.EnterRaw();
+    public IDisposable EnterRawMode()
+    {
+        if (OperatingSystem.IsWindows()) return WindowsConsole.EnterRaw();
+        var raw = UnixTerminal.EnterRaw();
+        // Tué par SIGTERM (kill, fermeture de session) : le terminal du shell ne doit pas rester en mode brut ni en écran alternatif.
+        // La remise en état est idempotente ; l'action par défaut (terminer) a lieu ensuite.
+        var termination = PosixSignalRegistration.Create(PosixSignal.SIGTERM, _ =>
+        {
+            AlternateScreen = false;
+            raw.Dispose();
+        });
+        return new RawModeScope(raw, termination);
+    }
+
+    private sealed class RawModeScope(IDisposable raw, IDisposable signal) : IDisposable
+    {
+        public void Dispose()
+        {
+            signal.Dispose();
+            raw.Dispose();
+        }
+    }
 
     public int Read(byte[] buffer, CancellationToken cancellation) =>
         OperatingSystem.IsWindows() ? WindowsConsole.Read(buffer, cancellation) : UnixTerminal.Read(buffer, cancellation);
@@ -241,9 +262,9 @@ internal static class WindowsConsole
         // on la consomme ici, en regardant d'abord la première entrée sans la retirer.
         var peek = new InputRecord[1];
         if (!PeekConsoleInputW(input, peek, 1, out var count) || count == 0) return 0;
-        if (!ProducesText(peek[0]))
+        if (!TranslatesToText(peek[0]))
         {
-            ReadConsoleInputW(input, peek, 1, out _);
+            ReadConsoleInputW(input, peek, 1, out _); // ReadConsoleW n'est jamais appelé sur une entrée sans caractère : il bloquerait
             return 0;
         }
 
@@ -253,9 +274,14 @@ internal static class WindowsConsole
         return Utf8.GetBytes(chars, 0, (int)read, buffer, 0, flush: false);
     }
 
-    private static bool ProducesText(InputRecord record) =>
-        record.EventType == KeyEvent && record.KeyDown != 0
-        && (record.Char != 0 || record.VirtualKey is not (0x10 or 0x11 or 0x12 or 0x14 or 0x5B or 0x5C or 0x90 or 0x91));
+    // Une touche enfoncée avec un caractère, ou une touche de navigation / de fonction que la console traduit en séquence VT. Tout le reste
+    // (relâchement, souris, focus, taille, touches modificatrices, touches sans caractère ni séquence) est consommé par ReadConsoleInput.
+    private static bool TranslatesToText(InputRecord record)
+    {
+        if (record.EventType != KeyEvent || record.KeyDown == 0) return false;
+        if (record.Char != 0) return true;
+        return record.VirtualKey is (>= 0x21 and <= 0x28) or 0x2D or 0x2E or (>= 0x70 and <= 0x7B); // PgUp…flèches, Inser, Suppr, F1…F12
+    }
 
     internal static (int Cols, int Rows) Size() => (Math.Max(1, Console.WindowWidth), Math.Max(1, Console.WindowHeight));
 }

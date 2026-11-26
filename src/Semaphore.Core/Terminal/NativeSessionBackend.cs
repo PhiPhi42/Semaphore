@@ -38,8 +38,9 @@ public sealed class NativeSessionBackend : ISessionBackend, IAttachingBackend
     public static NativeSessionBackend ForUser(IReadOnlyList<string>? hostCommand, HostPaths? paths = null, IAttachTerminal? terminal = null)
     {
         paths ??= HostPaths.For();
+        paths.EnsureDirectories(); // dossiers privés (0700) et vérifiés avant toute connexion : le client confie son environnement à l'hôte
         return new NativeSessionBackend(
-            new HostClient(paths.SocketPath, hostCommand is { Count: > 0 } ? () => HostLauncher.Start(hostCommand, paths) : null), terminal);
+            new HostClient(paths.SocketPath, hostCommand is { Count: > 0 } ? () => HostLauncher.Start(hostCommand, paths) : null, verifySocket: true), terminal);
     }
 
     public string Name => "natif";

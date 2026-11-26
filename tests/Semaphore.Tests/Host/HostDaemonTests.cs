@@ -40,9 +40,6 @@ public class HostDaemonTests
         Assert.NotEqual(Environment.ProcessId, host.HostPid); // un autre processus
         Assert.True(IsAlive(host.HostPid!.Value));
         Assert.True(IsAlive(session.Pid));
-        using (var pidFile = new FileStream(paths.PidFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-        using (var reader = new StreamReader(pidFile))
-            Assert.Equal(host.HostPid.ToString(), reader.ReadToEnd().Trim());
 
         // Un second hôte sur le même dossier laisse la place au premier et se termine aussitôt.
         var rival = Process.Start(new ProcessStartInfo(TestChild.Dotnet) { UseShellExecute = false, ArgumentList = { hostCommand[1], "host", "--dir", dir } })!;
@@ -56,7 +53,6 @@ public class HostDaemonTests
         TextCollector.Eventually(() => !IsAlive(host.HostPid.Value), "arrêt de l'hôte", TimeSpan.FromSeconds(60));
         Assert.False(File.Exists(paths.SocketPath));
         Assert.False(HostClient.CanConnect(paths.SocketPath));
-        Assert.False(File.Exists(paths.PidFile));
         Assert.Contains("Hôte démarré", File.ReadAllText(paths.LogFile));
     }
 }

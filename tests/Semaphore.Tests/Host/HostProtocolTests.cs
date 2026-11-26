@@ -105,10 +105,13 @@ public class HostProtocolTests
         var longPaths = HostPaths.For(longDir);
 
         Assert.Equal(Path.Combine(shortPaths.Root, "host.sock"), shortPaths.SocketPath);
-        Assert.StartsWith(Path.GetTempPath(), longPaths.SocketPath);
+        // Sous Unix : $XDG_RUNTIME_DIR s'il existe, sinon /tmp/sem-<uid>/ (jamais un nom prévisible et partagé) ; sous Windows : dossier temporaire de l'utilisateur.
+        var runtime = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+        var expectedFolder = OperatingSystem.IsWindows() ? Path.GetTempPath()
+            : !string.IsNullOrEmpty(runtime) && Directory.Exists(runtime) ? runtime : "/tmp/sem-";
+        Assert.StartsWith(expectedFolder, longPaths.SocketPath);
         Assert.True(Encoding.UTF8.GetByteCount(longPaths.SocketPath) < 100);
         Assert.Equal(longPaths.SocketPath, HostPaths.For(longDir).SocketPath); // stable
-        Assert.Equal(Path.Combine(longPaths.Root, "host.pid"), longPaths.PidFile);
         Assert.Equal(Path.Combine(longPaths.Root, "host.log"), longPaths.LogFile);
     }
 

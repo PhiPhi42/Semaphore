@@ -35,8 +35,26 @@ internal static class WindowsCommandLine
         var extension = Path.GetExtension(exe);
         if (!extension.Equals(".cmd", StringComparison.OrdinalIgnoreCase) && !extension.Equals(".bat", StringComparison.OrdinalIgnoreCase))
             return (exe, string.Join(' ', command.Skip(1).Select(Quote).Prepend(Quote(command[0]))));
+        RejectUnsafeForShell(command);
         var shell = string.IsNullOrEmpty(comSpec) ? "cmd.exe" : comSpec;
         return (shell, $"{Quote(shell)} /d /s /c \"{quoted}\"");
+    }
+
+    /// <summary>
+    /// <c>cmd.exe</c> interprète <c>&amp; | &lt; &gt; ^ ( )</c> hors guillemets, développe <c>%variable%</c> et <c>!variable!</c> même entre guillemets, et ne
+    /// connaît pas le guillemet échappé : un argument qui en contient pourrait exécuter autre chose. Plutôt que d'échapper à la
+    /// volée (le résultat dépend du script lancé), on refuse ; le <c>claude.exe</c> natif n'a pas cette limite.
+    /// </summary>
+    private static void RejectUnsafeForShell(IReadOnlyList<string> command)
+    {
+        foreach (var argument in command.Skip(1))
+        {
+            var unquoted = Quote(argument) == argument;
+            if (argument.IndexOfAny(['%', '!', '"']) >= 0 || (unquoted && argument.IndexOfAny(['&', '|', '<', '>', '^', '(', ')']) >= 0))
+                throw new SemException(
+                    $"L'argument « {argument} » ne peut pas être transmis à un script .cmd sans risque (caractères & | < > ^ ( ) % ! \" interprétés par cmd.exe). " +
+                    "Évitez-les, ou utilisez le claude.exe natif.");
+        }
     }
 
     /// <summary>Bloc d'environnement Unicode (« A=1\0B=2\0\0 »), trié comme l'exige CreateProcess.</summary>

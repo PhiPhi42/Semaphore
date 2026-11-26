@@ -104,14 +104,20 @@ public sealed class HostClient
     private static readonly TimeSpan DefaultStartTimeout = TimeSpan.FromSeconds(15); // .NET démarre lentement sur une machine chargée
     private static readonly TimeSpan ReplyTimeout = TimeSpan.FromSeconds(30);
 
+    private const int MaxRestartAttempts = 5;
+    private static readonly TimeSpan RestartPause = TimeSpan.FromMilliseconds(300);
+
     private readonly Action? _launch;
     private readonly TimeSpan _startTimeout;
+    private readonly bool _verifySocket;
 
     /// <param name="socketPath">Socket de l'hôte.</param>
     /// <param name="launch">Démarre l'hôte (détaché) ; sans valeur, l'hôte n'est jamais démarré par le client.</param>
     /// <param name="startTimeout">Attente maximale de la disponibilité de l'hôte après son lancement.</param>
-    public HostClient(string socketPath, Action? launch = null, TimeSpan? startTimeout = null)
+    /// <param name="verifySocket">Vérifie (Unix) le dossier de la socket (à nous, 0700, pas un lien) et la socket avant chaque connexion.</param>
+    public HostClient(string socketPath, Action? launch = null, TimeSpan? startTimeout = null, bool verifySocket = false)
     {
+        _verifySocket = verifySocket;
         SocketPath = socketPath;
         _launch = launch;
         _startTimeout = startTimeout ?? DefaultStartTimeout;
@@ -137,7 +143,7 @@ public sealed class HostClient
     }
 
     /// <summary>Ouvre un canal ; avec <paramref name="autoStart"/>, démarre l'hôte s'il ne répond pas.</summary>
-    /// <exception cref="SemException">Hôte injoignable (ou impossible à démarrer).</exception>
+    /// <exception cref="SemException">Hôte injoignable (ou impossible à démarrer), dossier ou socket non sûrs.</exception>
     public HostChannel Open(bool autoStart)
     {
         if (TryOpen() is { } channel) return channel;
@@ -147,7 +153,7 @@ public sealed class HostClient
         {
             _launch();
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
+        catch (Exception ex) when (ex is not OutOfMemoryException and not SemException)
         {
             throw new SemException($"Impossible de démarrer l'hôte de sessions : {ex.Message}", ex);
         }
@@ -162,8 +168,10 @@ public sealed class HostClient
         throw new SemException("L'hôte de sessions n'a pas démarré à temps (voir ~/.cache/semaphore/host.log).");
     }
 
+    // Le client confie son environnement à l'hôte (clés d'API comprises) : le dossier et la socket sont vérifiés avant chaque connexion.
     private HostChannel? TryOpen()
     {
+        if (_verifySocket) HostPaths.VerifySocket(SocketPath);
         try
         {
             return HostChannel.Connect(SocketPath);
@@ -177,26 +185,43 @@ public sealed class HostClient
     /// <summary>Envoie la requête et renvoie la réponse, succès ou refus (<see cref="HostResponse.Ok"/>) ; null si l'hôte est injoignable et non démarré.</summary>
     public HostResponse? TryCall(HostRequest request, bool autoStart = false)
     {
-        HostChannel channel;
-        try
+        // Un hôte qui s'éteint (inactivité) refuse ou coupe : on laisse la socket disparaître puis on relance un hôte, quelques fois.
+        for (var attempt = 0; ; attempt++)
         {
-            channel = Open(autoStart);
-        }
-        catch (SemException) when (!autoStart)
-        {
-            return null;
-        }
-        using (channel)
-        {
+            if (_verifySocket) HostPaths.VerifySocket(SocketPath); // une erreur de sécurité se voit, elle n'est jamais prise pour « pas d'hôte »
+            HostChannel channel;
             try
             {
-                channel.ReceiveTimeout = ReplyTimeout;
-                channel.Send(request);
-                return channel.ReadResponse();
+                channel = Open(autoStart);
             }
-            catch (Exception ex) when (ex is IOException or SocketException or HostProtocolException or JsonException)
+            catch (SemException) when (!autoStart)
             {
-                throw new SemException($"Échange avec l'hôte de sessions impossible : {ex.Message}", ex);
+                return null;
+            }
+            var retry = autoStart && attempt < MaxRestartAttempts;
+            using (channel)
+            {
+                try
+                {
+                    channel.ReceiveTimeout = ReplyTimeout;
+                    channel.Send(request);
+                    var response = channel.ReadResponse();
+                    if (response.Code == HostProtocol.StoppingCode && retry)
+                    {
+                        Thread.Sleep(RestartPause);
+                        continue;
+                    }
+                    return response;
+                }
+                catch (HostProtocolException) when (retry)
+                {
+                    Thread.Sleep(RestartPause); // fermée sans réponse : l'hôte s'arrêtait
+                    continue;
+                }
+                catch (Exception ex) when (ex is IOException or SocketException or HostProtocolException or JsonException)
+                {
+                    throw new SemException($"Échange avec l'hôte de sessions impossible : {ex.Message}", ex);
+                }
             }
         }
     }

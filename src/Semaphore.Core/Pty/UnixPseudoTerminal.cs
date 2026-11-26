@@ -14,6 +14,7 @@ internal sealed class UnixPseudoTerminal : IPseudoTerminal
     private readonly int _masterFd;
     private readonly HandleStream _stream;
     private readonly TaskCompletionSource<int> _exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly object _lifecycle = new(); // Resize et Dispose : le descripteur du maître n'est jamais utilisé après sa fermeture
     private int _disposed;
 
     private UnixPseudoTerminal(int masterFd, int pid)
@@ -85,8 +86,11 @@ internal sealed class UnixPseudoTerminal : IPseudoTerminal
 
     public void Resize(int cols, int rows)
     {
-        if (_disposed != 0) throw new ObjectDisposedException(nameof(UnixPseudoTerminal));
-        Libc.SetWindowSize(_masterFd, Math.Clamp(cols, 1, 1000), Math.Clamp(rows, 1, 1000));
+        lock (_lifecycle)
+        {
+            if (_disposed != 0) throw new ObjectDisposedException(nameof(UnixPseudoTerminal));
+            Libc.SetWindowSize(_masterFd, Math.Clamp(cols, 1, 1000), Math.Clamp(rows, 1, 1000));
+        }
     }
 
     public void Kill()
@@ -103,9 +107,13 @@ internal sealed class UnixPseudoTerminal : IPseudoTerminal
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        lock (_lifecycle)
+        {
+            if (_disposed != 0) return;
+            _disposed = 1;
+        }
         Kill();
-        _stream.Dispose(); // la poignée n'est libérée qu'après la lecture en cours
+        _stream.Dispose(); // la poignée n'est libérée qu'après la lecture en cours (et plus aucun Resize n'est accepté)
     }
 
     private void WaitLoop()

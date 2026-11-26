@@ -61,37 +61,70 @@ public static class HostProtocol
     /// <summary>Code d'erreur d'une réponse refusée pour cause de version incompatible.</summary>
     public const string VersionMismatchCode = "version";
 
+    /// <summary>Code d'erreur d'une réponse refusée parce que l'hôte s'arrête (inactivité) : le client relance un hôte.</summary>
+    public const string StoppingCode = "stopping";
+
+    /// <summary>Taille maximale d'une requête acceptée par l'hôte (les réponses et la sortie des sessions ne sont pas concernées).</summary>
+    public const int MaxRequestPayload = 1024 * 1024;
+
     private const int HeaderSize = 5;
 
     /// <summary>Écrit une trame : longueur de la charge (4 octets, grand-boutiste), type (1 octet), charge. Un seul appel d'écriture.</summary>
     public static void WriteFrame(Stream stream, FrameType type, ReadOnlySpan<byte> payload)
+    {
+        stream.Write(BuildFrame(type, payload));
+        stream.Flush();
+    }
+
+    /// <summary>Trame complète (en-tête et charge) prête à être écrite d'un seul bloc.</summary>
+    public static byte[] BuildFrame(FrameType type, ReadOnlySpan<byte> payload)
     {
         if (payload.Length > MaxPayload) throw new HostProtocolException($"Trame trop grande ({payload.Length} octets).");
         var buffer = new byte[HeaderSize + payload.Length];
         BinaryPrimitives.WriteUInt32BigEndian(buffer, (uint)payload.Length);
         buffer[4] = (byte)type;
         payload.CopyTo(buffer.AsSpan(HeaderSize));
-        stream.Write(buffer);
-        stream.Flush();
+        return buffer;
     }
 
     public static void WriteJson<T>(Stream stream, FrameType type, T message, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> info) =>
         WriteFrame(stream, type, JsonSerializer.SerializeToUtf8Bytes(message, info));
 
     /// <summary>Lit une trame ; null si le flux est terminé proprement entre deux trames.</summary>
+    /// <param name="stream">Flux à lire.</param>
+    /// <param name="maxPayload">Taille maximale acceptée (l'hôte limite les requêtes à <see cref="MaxRequestPayload"/>).</param>
     /// <exception cref="HostProtocolException">Flux coupé au milieu d'une trame, type inconnu ou longueur excessive.</exception>
-    public static Frame? ReadFrame(Stream stream)
+    public static Frame? ReadFrame(Stream stream, int maxPayload = MaxPayload)
     {
         var header = new byte[HeaderSize];
         var read = ReadFully(stream, header);
         if (read == 0) return null;
         if (read < HeaderSize) throw new HostProtocolException("Connexion coupée au milieu d'une trame.");
         var length = BinaryPrimitives.ReadUInt32BigEndian(header);
-        if (length > MaxPayload) throw new HostProtocolException($"Trame trop grande ({length} octets).");
+        if (length > maxPayload) throw new HostProtocolException($"Trame trop grande ({length} octets).");
         if (!Enum.IsDefined((FrameType)header[4])) throw new HostProtocolException($"Type de trame inconnu ({header[4]}).");
-        var payload = new byte[length];
-        if (ReadFully(stream, payload) < payload.Length) throw new HostProtocolException("Connexion coupée au milieu d'une trame.");
-        return new Frame((FrameType)header[4], payload);
+        return new Frame((FrameType)header[4], ReadPayload(stream, (int)length));
+    }
+
+    // Par blocs : la mémoire n'est allouée qu'à mesure que les octets arrivent (une longueur annoncée n'est pas une promesse).
+    private static byte[] ReadPayload(Stream stream, int length)
+    {
+        const int Block = 64 * 1024;
+        if (length <= Block)
+        {
+            var small = new byte[length];
+            if (ReadFully(stream, small) < length) throw new HostProtocolException("Connexion coupée au milieu d'une trame.");
+            return small;
+        }
+        using var collected = new MemoryStream();
+        var block = new byte[Block];
+        while (collected.Length < length)
+        {
+            var n = stream.Read(block, 0, (int)Math.Min(Block, length - collected.Length));
+            if (n <= 0) throw new HostProtocolException("Connexion coupée au milieu d'une trame.");
+            collected.Write(block, 0, n);
+        }
+        return collected.ToArray();
     }
 
     private static int ReadFully(Stream stream, byte[] buffer)
@@ -186,6 +219,9 @@ public sealed class HostEvent
     public const string Exited = "exited";
     public const string Replaced = "replaced";
     public const string Closed = "closed";
+
+    /// <summary>Le client ne lisait plus la sortie assez vite : l'hôte a coupé l'attache (la session continue).</summary>
+    public const string Slow = "slow";
 
     public string Kind { get; set; } = "";
     public int? ExitCode { get; set; }

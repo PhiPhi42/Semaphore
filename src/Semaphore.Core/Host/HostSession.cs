@@ -15,7 +15,10 @@ internal sealed class HostSession
 
     private readonly object _lock = new();
     private readonly object _inputLock = new();
+    private readonly object _lifecycle = new(); // création, relance et fermeture de l'enfant : une seule à la fois
     private readonly Action<string> _log;
+    private readonly TimeSpan _inputDeadline;
+    private bool _closed; // fermée (close, arrêt de l'hôte) : plus aucun enfant ne doit être lancé
     private IPseudoTerminal? _pty;
     private HostConnection? _attached;
     private bool _exited;
@@ -25,8 +28,9 @@ internal sealed class HostSession
     private int _rows;
 
     internal HostSession(string id, string group, int position, string title, string cwd, IReadOnlyList<string> command,
-        IReadOnlyDictionary<string, string>? env, int? cols, int? rows, Action<string> log)
+        IReadOnlyDictionary<string, string>? env, int? cols, int? rows, Action<string> log, TimeSpan inputDeadline)
     {
+        _inputDeadline = inputDeadline;
         Id = id;
         Group = group;
         Position = position;
@@ -52,6 +56,15 @@ internal sealed class HostSession
     /// <summary>Lance l'enfant dans un nouveau pseudo-terminal (création ou relance).</summary>
     /// <exception cref="SemException">Lancement impossible.</exception>
     internal void StartPty(Func<PtyStartInfo, IPseudoTerminal> factory)
+    {
+        lock (_lifecycle)
+        {
+            if (_closed) throw new SemException("La session est fermée.");
+            StartPtyLocked(factory);
+        }
+    }
+
+    private void StartPtyLocked(Func<PtyStartInfo, IPseudoTerminal> factory)
     {
         int cols, rows;
         lock (_lock) (cols, rows) = (_cols, _rows);
@@ -102,13 +115,28 @@ internal sealed class HostSession
     internal void WriteInput(ReadOnlySpan<byte> data)
     {
         var pty = LivePty();
+        var bytes = data.ToArray();
+        WithDeadline(() =>
+        {
+            lock (_inputLock) WriteTo(pty, bytes);
+        });
+    }
+
+    /// <summary>
+    /// Exécute l'écriture avec une échéance : un enfant qui ne lit plus son entrée (tube plein) ne doit pas figer l'appelant, ni garder le verrou
+    /// d'entrée pour toujours. L'écriture bloquée continue en tâche de fond (et libérera le verrou si l'enfant reprend ou disparaît).
+    /// </summary>
+    private void WithDeadline(Action write)
+    {
+        var task = Task.Run(write);
         try
         {
-            lock (_inputLock) WriteTo(pty, data);
+            if (!task.Wait(_inputDeadline))
+                throw new SemException("La session ne lit plus son entrée (écriture bloquée) : le message n'a pas été envoyé de façon fiable.");
         }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        catch (AggregateException ex) when (ex.InnerException is IOException or ObjectDisposedException)
         {
-            throw new SemException("Écriture impossible : la session est terminée.", ex);
+            throw new SemException("Écriture impossible : la session est terminée.", ex.InnerException);
         }
     }
 
@@ -118,7 +146,7 @@ internal sealed class HostSession
         var single = TextSanitizer.StripControl(text.Replace("\r\n", " ")).Trim();
         if (single.Length == 0) throw new SemException("Le message est vide.");
         var pty = LivePty();
-        try
+        WithDeadline(() =>
         {
             lock (_inputLock)
             {
@@ -127,11 +155,7 @@ internal sealed class HostSession
                 Thread.Sleep(150); // laisse la TUI absorber le texte avant la validation
                 WriteTo(pty, "\r"u8);
             }
-        }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
-        {
-            throw new SemException("Écriture impossible : la session est terminée.", ex);
-        }
+        });
     }
 
     internal void Resize(int cols, int rows)
@@ -156,26 +180,30 @@ internal sealed class HostSession
     /// <summary>Relance la commande d'origine ; une session encore en vie est d'abord arrêtée (comme <c>respawn-pane -k</c>).</summary>
     internal void Restart(Func<PtyStartInfo, IPseudoTerminal> factory)
     {
-        IPseudoTerminal? old;
-        lock (_lock)
+        lock (_lifecycle) // deux relances concurrentes se suivent ; une fermeture ne s'intercale pas
         {
-            old = _pty;
-            _pty = null; // l'ancien enfant n'est plus la session : ni sortie, ni événement de fin
-            _exited = true;
-        }
-        if (old is not null)
-        {
-            old.Kill();
-            try
+            if (_closed) throw new SemException("La session est fermée.");
+            IPseudoTerminal? old;
+            lock (_lock)
             {
-                old.WaitForExitAsync().Wait(TimeSpan.FromSeconds(5));
+                old = _pty;
+                _pty = null; // l'ancien enfant n'est plus la session : ni sortie, ni événement de fin
+                _exited = true;
             }
-            catch (AggregateException)
+            if (old is not null)
             {
-                // l'attente de fin n'échoue pas en pratique ; la relance continue de toute façon
+                old.Kill();
+                try
+                {
+                    old.WaitForExitAsync().Wait(TimeSpan.FromSeconds(5));
+                }
+                catch (AggregateException)
+                {
+                    // l'attente de fin n'échoue pas en pratique ; la relance continue de toute façon
+                }
             }
+            StartPtyLocked(factory);
         }
-        StartPty(factory);
     }
 
     /// <summary>Attache la connexion (la précédente est remplacée) et redimensionne le terminal à la taille du client. La réponse est écrite avant toute sortie.</summary>
@@ -192,8 +220,18 @@ internal sealed class HostSession
             (exited, exitCode) = (_exited, _exitCode);
         }
         if (cols is > 0 && rows is > 0) Resize(cols.Value, rows.Value);
-        if (previous is not null && !ReferenceEquals(previous, connection)) previous.SendEvent(HostEvent.Replaced, null);
+        if (previous is not null && !ReferenceEquals(previous, connection))
+        {
+            previous.ClearAttachment(this); // l'ancienne attache n'écrit plus dans la session
+            previous.SendEvent(HostEvent.Replaced, null);
+        }
         if (exited) connection.SendEvent(HostEvent.Exited, exitCode);
+    }
+
+    /// <summary>Vrai si <paramref name="connection"/> est l'attache courante de la session.</summary>
+    internal bool IsAttachedTo(HostConnection connection)
+    {
+        lock (_lock) return ReferenceEquals(_attached, connection);
     }
 
     internal void Detach(HostConnection connection)
@@ -207,13 +245,17 @@ internal sealed class HostSession
     {
         IPseudoTerminal? pty;
         HostConnection? attached;
-        lock (_lock)
+        lock (_lifecycle)
         {
-            pty = _pty;
-            attached = _attached;
-            _attached = null;
+            _closed = true; // une relance ou une création en cours ne lancera plus rien après nous
+            lock (_lock)
+            {
+                pty = _pty;
+                attached = _attached;
+                _attached = null;
+            }
+            pty?.Kill();
         }
-        pty?.Kill();
         attached?.SendEvent(HostEvent.Closed, null);
     }
 

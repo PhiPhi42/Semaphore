@@ -22,8 +22,10 @@ namespace Semaphore.Core.Pty;
 [SupportedOSPlatform("windows")]
 internal sealed class WindowsPseudoTerminal : IPseudoTerminal
 {
+    // Un verrou pour tout ce qui utilise ou ferme une poignée (console pseudo, processus, job) : aucune n'est utilisée après sa fermeture.
+    private readonly object _lifecycle = new();
     private readonly IntPtr _console;
-    private readonly IntPtr _process;
+    private IntPtr _process; // remis à zéro à la fermeture
     private IntPtr _job; // remis à zéro à la libération : jamais utilisé après CloseHandle
     private readonly HandleStream _input;
     private readonly Stream _output;
@@ -100,7 +102,15 @@ internal sealed class WindowsPseudoTerminal : IPseudoTerminal
                 WindowsNative.CloseHandle(job); // renfort seulement (déjà dans un job sans possibilité d'imbrication, par exemple)
                 job = IntPtr.Zero;
             }
-            WindowsNative.ResumeThread(process.Thread);
+            if (WindowsNative.ResumeThread(process.Thread) == uint.MaxValue)
+            {
+                // Le processus resterait suspendu pour toujours : on l'arrête (avec son job) et on échoue.
+                var error = Marshal.GetLastPInvokeError();
+                if (job == IntPtr.Zero || !WindowsNative.TerminateJobObject(job, 1)) WindowsNative.TerminateProcess(process.Process, 1);
+                WindowsNative.CloseHandle(process.Thread);
+                WindowsNative.CloseHandle(process.Process);
+                throw new IOException($"ResumeThread a échoué (erreur Win32 {error}) : le processus a été arrêté.");
+            }
             WindowsNative.CloseHandle(process.Thread);
 
             var terminal = new WindowsPseudoTerminal(console, process.Process, job, process.ProcessId, inputWrite, outputRead);
@@ -127,29 +137,40 @@ internal sealed class WindowsPseudoTerminal : IPseudoTerminal
 
     public void Resize(int cols, int rows)
     {
-        if (_disposed != 0 || _consoleClosed != 0) throw new ObjectDisposedException(nameof(WindowsPseudoTerminal));
-        var hr = WindowsNative.ResizePseudoConsole(_console, WindowsNative.ToCoord(Math.Clamp(cols, 1, 1000), Math.Clamp(rows, 1, 1000)));
-        if (hr != 0) throw new IOException($"ResizePseudoConsole a échoué (HRESULT 0x{hr:X8}).");
+        lock (_lifecycle)
+        {
+            if (_disposed != 0 || _consoleClosed != 0) throw new ObjectDisposedException(nameof(WindowsPseudoTerminal));
+            var hr = WindowsNative.ResizePseudoConsole(_console, WindowsNative.ToCoord(Math.Clamp(cols, 1, 1000), Math.Clamp(rows, 1, 1000)));
+            if (hr != 0) throw new IOException($"ResizePseudoConsole a échoué (HRESULT 0x{hr:X8}).");
+        }
     }
 
     /// <summary>Tue l'enfant et ses descendants (le job object les contient tous).</summary>
     public void Kill()
     {
-        var job = _job;
-        if (HasExited && job == IntPtr.Zero) return;
-        if (job != IntPtr.Zero && WindowsNative.TerminateJobObject(job, 1)) return;
-        if (!HasExited) WindowsNative.TerminateProcess(_process, 1);
+        lock (_lifecycle)
+        {
+            if (_job != IntPtr.Zero && WindowsNative.TerminateJobObject(_job, 1)) return;
+            if (_process != IntPtr.Zero && !HasExited) WindowsNative.TerminateProcess(_process, 1);
+        }
     }
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        Kill();
-        CloseConsole();
+        lock (_lifecycle)
+        {
+            if (_disposed != 0) return;
+            _disposed = 1;
+            Kill();
+            CloseConsole();
+            if (_job != IntPtr.Zero)
+            {
+                WindowsNative.CloseHandle(_job); // KILL_ON_JOB_CLOSE : plus rien ne survit à la session
+                _job = IntPtr.Zero;
+            }
+        }
         _input.Dispose();
         _output.Dispose(); // la poignée n'est libérée qu'après la lecture en cours
-        var job = Interlocked.Exchange(ref _job, IntPtr.Zero);
-        if (job != IntPtr.Zero) WindowsNative.CloseHandle(job); // KILL_ON_JOB_CLOSE : plus rien ne survit à la session
     }
 
     private void Reply(byte[] data)
@@ -171,13 +192,22 @@ internal sealed class WindowsPseudoTerminal : IPseudoTerminal
         _exit.TrySetResult(WindowsNative.GetExitCodeProcess(_process, out var code) ? unchecked((int)code) : -1);
         // Ferme la console pseudo : le tube de sortie se termine une fois le reste lu. À faire hors du lecteur, car la fermeture
         // peut attendre que la sortie soit vidée (anciennes versions de Windows).
-        CloseConsole();
-        WindowsNative.CloseHandle(_process);
+        lock (_lifecycle)
+        {
+            CloseConsole();
+            WindowsNative.CloseHandle(_process);
+            _process = IntPtr.Zero;
+        }
     }
 
     private void CloseConsole()
     {
-        if (Interlocked.Exchange(ref _consoleClosed, 1) == 0) WindowsNative.ClosePseudoConsole(_console);
+        lock (_lifecycle)
+        {
+            if (_consoleClosed != 0) return;
+            _consoleClosed = 1;
+            WindowsNative.ClosePseudoConsole(_console);
+        }
     }
 
     /// <summary>

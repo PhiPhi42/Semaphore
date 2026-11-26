@@ -57,7 +57,17 @@ public sealed class PreferencesStore
             Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
             var values = new Dictionary<string, string> { ["density"] = preferences.Density.ToString().ToLowerInvariant() };
             if (preferences.Backend is { } backend) values["backend"] = backend.ToString().ToLowerInvariant();
-            File.WriteAllText(_file, JsonSerializer.Serialize(values));
+            // Écriture atomique : fichier temporaire puis remplacement, pour qu'un lecteur (ou un second sem) ne voie jamais un fichier tronqué.
+            var temporary = $"{_file}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.WriteAllText(temporary, JsonSerializer.Serialize(values));
+                File.Move(temporary, _file, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(temporary)) File.Delete(temporary);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
