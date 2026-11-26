@@ -3,7 +3,7 @@
 Décision (2026-11-26) : remplacer tmux par un **hôte de sessions maison**, identique sur Windows, macOS et Linux.
 Terminaux visés sous Windows : Windows Terminal avec zsh (MSYS), Git Bash et PowerShell.
 
-État (0.8.0) : lots W1 à W4 livrés ; à valider par un essai réel sous Windows (la CI Windows ne couvre que les tests). W5 facultatif.
+État (0.8.0) : lots W1 à W4 livrés ; à valider par un essai réel sous Windows (la CI Windows ne couvre que les tests). W5 examiné, basculement du défaut sous macOS reporté (voir le lot 5).
 
 ## Pourquoi
 
@@ -63,6 +63,11 @@ Le reste (lecture de `~/.claude`, statistiques, ligne d'état) se porte sans dif
 4. **W4, finitions** (livré). Ligne d'état Windows, README (section Windows, backend natif facultatif), changelog 0.8.0.
    Reste : vérifier `remoteControlAtStartup` pour les sessions hébergées et faire l'essai réel sous Windows.
 5. **W5 (facultatif).** Backend natif par défaut sous macOS, puis abandon de tmux si l'usage le confirme.
+   Décision du 2026-11-26 : **défaut inchangé** (tmux sous macOS et Linux). Le backend natif y est utilisable dès
+   0.8.0 (`sem backend native`), essai réel réussi sous macOS (session Claude, `Ctrl+b 0`/`d`, `go`, `close`, Remote
+   Control, arrêt de l'hôte). Le basculement attend : (1) quelques jours d'usage réel en `sem backend native` ;
+   (2) un essai dans iTerm2/Terminal hors tmux (protocole clavier kitty non vérifié en vrai) ; (3) l'essai réel sous
+   Windows. Basculer avant ferait disparaître du tableau de bord les sessions ouvertes dans tmux.
 
 ## Risques
 
