@@ -1,0 +1,228 @@
+# =============================================================================
+# Chaîne d'intégration et de livraison de Sémaphore (outil console « sem »).
+#
+#   qualité      → compilation sans avertissement, tests, rapport JUnit
+#                  (tous les push et toutes les merge requests)
+#   publication  → paquet NuGet « Semaphore.Tool » dans le registre du projet
+#                  (branche par défaut uniquement, une seule fois par version)
+#   release      → Release GitLab « v<version> » avec notes et lien du paquet
+#
+# La version publiée est celle de <Version> dans Directory.Build.props. Elle
+# ne change que lorsqu'on la monte : tant que l'étiquette « v<version> » existe
+# sur le dépôt, les pipelines suivants ne publient rien.
+#
+# Aucun secret à créer : CI_JOB_TOKEN suffit. Permissions à vérifier dans GitLab
+# (voir le détail au-dessus du job « release ») :
+#   - l'auteur du pipeline doit être au moins Developer ;
+#   - si les étiquettes « v* » sont protégées (Paramètres > Dépôt), il doit être
+#     autorisé à les créer.
+# =============================================================================
+
+stages:
+  - qualite
+  - publication
+  - release
+
+variables:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "true"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+  # Cache NuGet dans le dossier du projet : GitLab ne met en cache que ce qui
+  # se trouve sous CI_PROJECT_DIR.
+  NUGET_PACKAGES: "$CI_PROJECT_DIR/.nuget/packages"
+  SDK_IMAGE: "mcr.microsoft.com/dotnet/sdk:10.0"
+  # Image figée plutôt que « latest » : la création de la release ne doit pas
+  # changer de comportement sans qu'on l'ait décidé.
+  RELEASE_CLI_IMAGE: "registry.gitlab.com/gitlab-org/release-cli:v0.24.0"
+
+# Un seul pipeline par commit : pipeline de merge request s'il y en a une
+# d'ouverte, pipeline de branche sinon. Pas de pipeline d'étiquette : la
+# création de « v<version> » par la release ne doit pas relancer les tests.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+# Cache NuGet partagé, renouvelé quand une dépendance change (fichiers .csproj).
+.cache-nuget:
+  cache:
+    key:
+      prefix: nuget
+      files:
+        - "**/*.csproj"
+    paths:
+      - .nuget/packages
+    policy: pull-push
+
+# -----------------------------------------------------------------------------
+# Qualité
+# -----------------------------------------------------------------------------
+
+# « -warnaserror » : tout avertissement du compilateur fait échouer le job.
+# Les résultats sont écrits au format TRX puis convertis en JUnit, seul format
+# que GitLab sait afficher (onglet « Tests » du pipeline et de la merge
+# request). La conversion a lieu même si des tests échouent, d'où le code de
+# retour des tests mémorisé puis restitué à la fin.
+qualite:
+  stage: qualite
+  image: $SDK_IMAGE
+  extends: .cache-nuget
+  interruptible: true
+  timeout: 15m
+  variables:
+    # trx2junit est compilé pour une version de .NET plus ancienne que celle du
+    # SDK : on l'autorise à s'exécuter sur le runtime 10 installé dans l'image.
+    DOTNET_ROLL_FORWARD: "Major"
+  before_script:
+    - dotnet tool install --global trx2junit
+    - export PATH="$PATH:$HOME/.dotnet/tools"
+  script:
+    - dotnet build -warnaserror
+    - |
+      statut=0
+      dotnet test --no-build \
+        --logger "trx;LogFileName=resultats.trx" \
+        --results-directory TestResults || statut=$?
+      trx2junit TestResults/*.trx
+      exit $statut
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - TestResults/
+    reports:
+      junit: TestResults/*.xml
+
+# -----------------------------------------------------------------------------
+# Publication
+# -----------------------------------------------------------------------------
+
+# Publie la version courante, sauf si elle l'est déjà.
+#
+#   - GIT_DEPTH 0 : historique et étiquettes complets, nécessaires au repli des
+#     notes de version sur les messages de commit (git describe).
+#   - Étiquette « v<version> » déjà sur le dépôt : version déjà publiée, le job
+#     s'arrête avec succès et le signale au job « release » par DEJA_PUBLIEE.
+#   - Étiquette absente mais paquet déjà poussé (relance d'un pipeline dont la
+#     release avait échoué) : « --skip-duplicate » transforme l'erreur 409 du
+#     registre en simple avertissement, la suite se déroule normalement.
+#
+# Les variables du fichier publication.env sont transmises au job « release ».
+publication:
+  stage: publication
+  image: $SDK_IMAGE
+  extends: .cache-nuget
+  needs: [qualite]
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  variables:
+    GIT_DEPTH: "0"
+  timeout: 15m
+  script:
+    - |
+      version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -n 1)"
+      if [ -z "$version" ]; then
+        echo "Version introuvable dans Directory.Build.props." >&2
+        exit 1
+      fi
+      etiquette="v${version}"
+      echo "Version : ${version} (étiquette ${etiquette})"
+
+      # Le résultat de ls-remote est lu à part : une erreur réseau fait échouer
+      # le job au lieu d'être prise pour une étiquette absente.
+      existante="$(git ls-remote --tags origin "refs/tags/${etiquette}")"
+      if [ -n "$existante" ]; then
+        echo "Version déjà publiée : l'étiquette ${etiquette} existe, rien à faire."
+        echo "DEJA_PUBLIEE=1" > publication.env
+        exit 0
+      fi
+
+      dotnet pack src/Semaphore.Cli -c Release -o nupkg
+      paquet="nupkg/Semaphore.Tool.${version}.nupkg"
+      test -f "$paquet"
+
+      # La source n'est ajoutée qu'après « pack » : la restauration n'a pas
+      # besoin du registre du projet.
+      dotnet nuget add source "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/nuget/index.json" \
+        --name gitlab \
+        --username gitlab-ci-token \
+        --password "$CI_JOB_TOKEN" \
+        --store-password-in-clear-text
+      dotnet nuget push "$paquet" --source gitlab --skip-duplicate
+
+      # Notes de version : CHANGELOG.md, à défaut les commits depuis la dernière
+      # étiquette (voir build/release-notes.sh).
+      build/release-notes.sh "$version" CHANGELOG.md > release-notes.md
+
+      # Page du paquet dans le registre. Si l'API ne répond pas, ou ne renvoie
+      # rien, on se rabat sur la liste des paquets du projet.
+      lien="${CI_PROJECT_URL}/-/packages"
+      identifiant="$(curl --silent --fail \
+        --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+        "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages?package_type=nuget&package_name=Semaphore.Tool&package_version=${version}" \
+        | sed -n 's/^\[{"id":\([0-9][0-9]*\),.*/\1/p' || true)"
+      if [ -n "$identifiant" ]; then
+        lien="${CI_PROJECT_URL}/-/packages/${identifiant}"
+      fi
+
+      {
+        echo "DEJA_PUBLIEE=0"
+        echo "RELEASE_VERSION=${version}"
+        echo "RELEASE_TAG=${etiquette}"
+        echo "PACKAGE_URL=${lien}"
+      } > publication.env
+      cat publication.env
+  artifacts:
+    expire_in: 1 week
+    paths:
+      - release-notes.md
+      - nupkg/*.nupkg
+    reports:
+      dotenv: publication.env
+
+# -----------------------------------------------------------------------------
+# Release GitLab
+# -----------------------------------------------------------------------------
+
+# Crée l'étiquette « v<version> » sur le commit du pipeline et la release
+# associée (notes de version et lien vers la page du paquet NuGet).
+#
+# Permissions : release-cli s'authentifie avec CI_JOB_TOKEN, donc avec les droits
+# de l'auteur du pipeline. Il faut le rôle Developer au minimum ; si les
+# étiquettes « v* » sont protégées, l'auteur doit figurer parmi ceux qui ont le
+# droit de les créer. Sans cela, ce job échoue (erreur 403) alors que le paquet
+# est déjà publié ; une relance après correction des droits suffit, le 409 du
+# registre étant toléré par le job « publication ».
+#
+# Version déjà publiée : le script sort avec le code 42, déclaré « échec
+# autorisé ». Cela empêche l'exécution de l'étape « release » (qui échouerait,
+# la release existant déjà) ; GitLab l'affiche en avertissement, pas en échec.
+release:
+  stage: release
+  image: $RELEASE_CLI_IMAGE
+  needs:
+    - job: publication
+      artifacts: true
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  allow_failure:
+    exit_codes: 42
+  script:
+    - |
+      if [ "$DEJA_PUBLIEE" = "1" ]; then
+        echo "Version déjà publiée : aucune release à créer."
+        exit 42
+      fi
+      echo "Création de la release ${RELEASE_TAG}."
+  release:
+    tag_name: $RELEASE_TAG
+    name: "Sémaphore $RELEASE_VERSION"
+    description: ./release-notes.md
+    ref: $CI_COMMIT_SHA
+    assets:
+      links:
+        - name: "Paquet NuGet Semaphore.Tool $RELEASE_VERSION"
+          url: $PACKAGE_URL
+          link_type: package
