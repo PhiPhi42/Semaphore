@@ -66,7 +66,7 @@ public sealed class DashboardCommand : Command
         }
 
         _density = _prefs.Load().Density;
-        try { _actions.SyncWindowNames(); } catch (SemException) { /* cosmétique : renommage seulement */ }
+        _actions.RefreshTmuxChrome(); // noms de fenêtres + barre d'état dès le lancement
         try { _returnShortcut = _actions.ReturnShortcut(); } catch (SemException) { /* tmux absent : raccourci par défaut */ }
         AnsiConsole.Status().Start("Lecture des sessions…", _ => Reload(force: true));
         // Un échec du premier chargement n'empêche pas d'ouvrir le tableau : l'erreur est affichée.

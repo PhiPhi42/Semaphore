@@ -195,8 +195,8 @@ public sealed class SessionActions
         foreach (var window in windows.Where(w => !string.IsNullOrWhiteSpace(w.SemName)))
         {
             var wanted = Slug.WindowName(window.SemName);
-            if (System.Text.RegularExpressions.Regex.IsMatch(window.WindowName, "^" + System.Text.RegularExpressions.Regex.Escape(wanted) + @"(-\d+)?$",
-                    System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            // Comparaison sensible à la casse : « cymanage » doit devenir « CyManage ».
+            if (System.Text.RegularExpressions.Regex.IsMatch(window.WindowName, "^" + System.Text.RegularExpressions.Regex.Escape(wanted) + @"(-\d+)?$"))
                 continue; // déjà le bon nom (ou sa variante dédoublonnée)
 
             taken.Remove(window.WindowName);
@@ -211,18 +211,25 @@ public sealed class SessionActions
     /// <summary>Raccourci tmux pour revenir à sem depuis une session, selon d'où sem a été lancé.</summary>
     public string ReturnShortcut() => ReturnHint.Shortcut(_tmux.InsideTmux, _tmux.CurrentSession(), _options.TmuxSession);
 
-    // Avant chaque bascule vers la session tmux de Sémaphore : rappel du raccourci de retour dans sa barre d'état.
-    private void SwitchTo(string target)
+    /// <summary>
+    /// Noms de fenêtres et barre d'état (raccourci de retour) de la session tmux de Sémaphore. Purement cosmétique :
+    /// n'échoue jamais (session absente, tmux indisponible…).
+    /// </summary>
+    public void RefreshTmuxChrome(bool configureStatus = true)
     {
         try { SyncWindowNames(); }
         catch (SemException) { /* cosmétique */ }
 
+        if (!configureStatus) return;
+        try { _tmux.ConfigureStatus(_options.TmuxSession, ReturnHint.Text(ReturnShortcut(), _options.TmuxSession)); }
+        catch (SemException) { /* cosmétique : ne bloque jamais la bascule */ }
+    }
+
+    // Avant chaque bascule : noms de fenêtres à jour et rappel du raccourci de retour dans la barre d'état.
+    private void SwitchTo(string target)
+    {
         var colon = target.LastIndexOf(':');
-        if (colon > 0 && target[..colon] == _options.TmuxSession)
-        {
-            try { _tmux.ConfigureStatus(_options.TmuxSession, ReturnHint.Text(ReturnShortcut(), _options.TmuxSession)); }
-            catch (SemException) { /* cosmétique : ne bloque jamais la bascule */ }
-        }
+        RefreshTmuxChrome(configureStatus: colon > 0 && target[..colon] == _options.TmuxSession);
         _tmux.Go(target);
     }
 

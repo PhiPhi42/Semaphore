@@ -3,7 +3,6 @@ using Semaphore.Cli;
 using Semaphore.Cli.Commands;
 using Semaphore.Cli.Dashboard;
 using Semaphore.Cli.Infrastructure;
-using Semaphore.Cli.Infrastructure;
 using Semaphore.Cli.Rendering;
 using Semaphore.Core;
 using Semaphore.Core.Processes;
