@@ -4,7 +4,11 @@ public static class TmuxPaneExtensions
 {
     public const string DashboardRole = "dashboard";
 
-    public static bool IsDashboard(this TmuxPane pane) => pane.SemRole == DashboardRole;
+    /// <summary>Rôle posé sur la fenêtre du tableau de bord, avec la version qui l'a lancé (« dashboard@0.6.2 »).</summary>
+    public static string DashboardRoleFor(string version) => $"{DashboardRole}@{version}";
+
+    public static bool IsDashboard(this TmuxPane pane) =>
+        pane.SemRole is { } role && (role == DashboardRole || role.StartsWith(DashboardRole + "@", StringComparison.Ordinal));
 
     /// <summary>Panneaux des sessions Claude : la fenêtre du tableau de bord (<c>@sem-role</c>) est exclue.</summary>
     public static IReadOnlyList<TmuxPane> SessionPanes(this ITmux tmux) => tmux.ListPanes().Where(p => p.SemRole is null).ToList();
@@ -40,11 +44,17 @@ public sealed class ControlPost
         var panes = _tmux.ListPanes().Where(p => p.Session == session).ToList();
 
         var dashboards = panes.Where(p => p.IsDashboard()).ToList();
-        if (dashboards.FirstOrDefault(p => !p.Dead) is { } live) return live.WindowTarget;
-        if (dashboards.FirstOrDefault() is { } dead)
+        var existing = dashboards.FirstOrDefault(p => !p.Dead) ?? dashboards.FirstOrDefault();
+        if (existing is not null)
         {
-            _tmux.RespawnPane(dead.PaneId); // panneau mort (remain-on-exit) : on relance sa commande, sans nouvelle fenêtre
-            return dead.WindowTarget;
+            // Panneau mort (remain-on-exit), ou tableau de bord lancé par une autre version de sem (mise à jour de l'outil) :
+            // on relance sa commande dans la même fenêtre, sans en créer une nouvelle.
+            if (existing.Dead || existing.SemRole != CurrentRole)
+            {
+                _tmux.RespawnPane(existing.PaneId);
+                _tmux.SetWindowOption(existing.WindowTarget, "@sem-role", CurrentRole);
+            }
+            return existing.WindowTarget;
         }
 
         var target = $"{session}:0";
@@ -69,9 +79,13 @@ public sealed class ControlPost
             }
             target = _tmux.CreateWindow(session, WindowName, Home(), _dashboardCommand!, index: 0);
         }
-        _tmux.SetWindowOption(target, "@sem-role", TmuxPaneExtensions.DashboardRole);
+        _tmux.SetWindowOption(target, "@sem-role", CurrentRole);
         return target;
     }
+
+    /// <summary>Version de l'outil installé (celle de l'assembly), inscrite dans le rôle de la fenêtre du tableau de bord.</summary>
+    private static string CurrentRole { get; } = TmuxPaneExtensions.DashboardRoleFor(
+        typeof(ControlPost).Assembly.GetName().Version?.ToString(3) ?? "0.0.0");
 
     /// <summary>Ouvre le poste de pilotage : le crée au besoin puis y va (switch-client dans tmux, sinon attach).</summary>
     public void Open()

@@ -12,6 +12,7 @@ namespace Semaphore.Tests.Sessions;
 public class ControlPostTests
 {
     private static readonly string[] Command = ["env", "SEM_TMUX_SESSION=sem", "/usr/local/bin/sem", "dashboard", "--inner"];
+    private static readonly string Role = TmuxPaneExtensions.DashboardRoleFor(typeof(ControlPost).Assembly.GetName().Version!.ToString(3));
     private readonly FakeTmux _tmux = new();
 
     private ControlPost Post(IReadOnlyList<string>? command = null) =>
@@ -31,7 +32,7 @@ public class ControlPostTests
         var created = Assert.Single(_tmux.Created);
         Assert.Equal(("sem", "Tableau de bord"), (created.Session, created.Name));
         Assert.Equal(Command, created.Command);
-        Assert.Contains(("sem:0", "@sem-role", "dashboard"), _tmux.WindowOptions);
+        Assert.Contains(("sem:0", "@sem-role", Role), _tmux.WindowOptions);
         Assert.Empty(_tmux.Moves);
     }
 
@@ -44,7 +45,7 @@ public class ControlPostTests
 
         Assert.Equal("sem:0", target);
         Assert.Equal([("sem:1", "sem:0")], _tmux.Moves);
-        Assert.Contains(("sem:0", "@sem-role", "dashboard"), _tmux.WindowOptions);
+        Assert.Contains(("sem:0", "@sem-role", Role), _tmux.WindowOptions);
     }
 
     [Fact]
@@ -58,7 +59,7 @@ public class ControlPostTests
         Assert.Equal("sem:0", target);
         Assert.Equal(["move:sem:0->sem:2", "create:0:Tableau de bord"], _tmux.Operations); // premier index libre : 2
         Assert.Empty(_tmux.Killed);
-        Assert.Contains(("sem:0", "@sem-role", "dashboard"), _tmux.WindowOptions);
+        Assert.Contains(("sem:0", "@sem-role", Role), _tmux.WindowOptions);
     }
 
     [Fact]
@@ -74,7 +75,7 @@ public class ControlPostTests
     [Fact]
     public void Un_tableau_de_bord_vivant_est_reutilise_il_n_y_en_a_jamais_deux()
     {
-        _tmux.Panes.Add(P(0, "Tableau de bord", role: "dashboard"));
+        _tmux.Panes.Add(P(0, "Tableau de bord", role: Role));
         _tmux.Panes.Add(P(1, "Game"));
 
         var first = Post().EnsureDashboardWindow();
@@ -83,6 +84,23 @@ public class ControlPostTests
         Assert.Equal(["sem:0", "sem:0"], [first, second]);
         Assert.Empty(_tmux.Created);
         Assert.Empty(_tmux.Moves);
+        Assert.Empty(_tmux.Respawned);
+    }
+
+    [Theory]
+    [InlineData("dashboard")]          // tableau de bord d'avant la 0.6.2 (rôle sans version)
+    [InlineData("dashboard@0.0.1")]    // tableau de bord lancé par une autre version de sem
+    public void Un_tableau_de_bord_d_une_autre_version_est_relance_dans_la_meme_fenetre(string oldRole)
+    {
+        _tmux.Panes.Add(P(0, "Tableau de bord", role: oldRole));
+
+        var target = Post().EnsureDashboardWindow();
+
+        Assert.Equal("sem:0", target);
+        Assert.Equal(["%0"], _tmux.Respawned);
+        Assert.Contains(("sem:0", "@sem-role", Role), _tmux.WindowOptions);
+        Assert.Empty(_tmux.Created);
+        Assert.Empty(_tmux.Killed);
     }
 
     [Fact]
