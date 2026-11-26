@@ -20,7 +20,7 @@ public sealed class TempDir : IDisposable
     /// <summary>Écrit un fichier (dossiers créés au besoin) et renvoie son chemin complet.</summary>
     public string Write(string relative, string content, DateTime? lastWriteUtc = null)
     {
-        var full = System.IO.Path.Combine(Path, relative);
+        var full = System.IO.Path.Combine(Path, relative.Replace('/', System.IO.Path.DirectorySeparatorChar));
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(full)!);
         File.WriteAllText(full, content);
         if (lastWriteUtc != null) File.SetLastWriteTimeUtc(full, lastWriteUtc.Value);

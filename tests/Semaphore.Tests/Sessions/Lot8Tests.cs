@@ -130,7 +130,7 @@ public class HitMapTests
         console.Profile.Width = width;
         console.Profile.Height = height;
         console.Write(renderer.Render(view, width, height));
-        return writer.ToString().TrimEnd('\n').Split('\n');
+        return writer.ToString().Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
     }
 
     [Theory]
@@ -265,7 +265,7 @@ public class StatsPanelTests
         console.Profile.Width = width;
         console.Profile.Height = height;
         console.Write(new DashboardRenderer().Render(view, width, height));
-        return writer.ToString().TrimEnd('\n').Split('\n');
+        return writer.ToString().Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
     }
 
     [Fact]

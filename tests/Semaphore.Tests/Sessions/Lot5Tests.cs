@@ -340,7 +340,7 @@ public class DashboardRenderTests
         console.Profile.Width = width;
         console.Profile.Height = height;
         console.Write(renderer.Render(view, width, height));
-        return writer.ToString().TrimEnd('\n').Split('\n');
+        return writer.ToString().Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
     }
 
     [Theory]
