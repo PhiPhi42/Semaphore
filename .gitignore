@@ -1,0 +1,6 @@
+bin/
+obj/
+nupkg/
+.DS_Store
+.claude/worktrees/
+*.user

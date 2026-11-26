@@ -1,0 +1,498 @@
+<title>Sémaphore</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="theme-color" content="#2f5bd3">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* Layout : barre d'application fixe + vues routées par #hash ; cartes de session en grille, détail en deux colonnes qui s'empilent sur mobile */
+:root{
+  --bg:#f3f5f9; --surface:#ffffff; --surface-2:#eaeef5; --fg:#141922; --muted:#5a6476; --line:#d9dfe9;
+  --accent:#2f5bd3; --accent-soft:#e2e9fb; --on-accent:#ffffff;
+  --run:#2f5bd3; --run-soft:#e2e9fb; --wait:#a35f00; --wait-soft:#fbeed8; --ok:#1d7f48; --ok-soft:#dcf2e5; --idle:#6b7385; --idle-soft:#e8ebf1; --crit:#c0392b; --crit-soft:#fbe3df;
+  --term-bg:#0f141c; --term-fg:#cfd8e6; --term-dim:#6f7d93; --term-acc:#7ea2ff; --term-ok:#5fd394; --term-wait:#f2b54b; --term-crit:#ff7b6b;
+  --sans:"IBM Plex Sans",-apple-system,"Segoe UI",Roboto,sans-serif; --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+  --r:10px;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0e1117; --surface:#161b24; --surface-2:#1e2430; --fg:#e5e9f0; --muted:#98a2b5; --line:#2a313f;
+  --accent:#7ea2ff; --accent-soft:#1d2743; --on-accent:#0e1117;
+  --run:#7ea2ff; --run-soft:#1d2743; --wait:#f2b54b; --wait-soft:#3a2c12; --ok:#5fd394; --ok-soft:#14321f; --idle:#98a2b5; --idle-soft:#242a36; --crit:#ff7b6b; --crit-soft:#3d1c18;
+  --term-bg:#090c11; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0e1117; --surface:#161b24; --surface-2:#1e2430; --fg:#e5e9f0; --muted:#98a2b5; --line:#2a313f;
+  --accent:#7ea2ff; --accent-soft:#1d2743; --on-accent:#0e1117;
+  --run:#7ea2ff; --run-soft:#1d2743; --wait:#f2b54b; --wait-soft:#3a2c12; --ok:#5fd394; --ok-soft:#14321f; --idle:#98a2b5; --idle-soft:#242a36; --crit:#ff7b6b; --crit-soft:#3d1c18;
+  --term-bg:#090c11; color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font-family:var(--sans);font-size:14px;line-height:1.45}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--surface)}
+.num,.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+h1,h2,h3{text-wrap:balance;margin:0}
+h2{font-size:15px;font-weight:600}
+h3{font-size:13px;font-weight:600}
+.label{font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:500}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* barre d'application */
+.appbar{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--surface);border-bottom:1px solid var(--line)}
+.appbar-in{display:flex;align-items:center;gap:16px;padding-block:10px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));max-width:1320px;margin:0 auto}
+.brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:16px;white-space:nowrap}
+.brand svg{flex:none}
+.tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;flex:1;min-width:0}
+.tabs a{padding:7px 11px;border-radius:7px;color:var(--muted);text-decoration:none;white-space:nowrap;font-weight:500}
+.tabs a[aria-current="page"]{background:var(--accent-soft);color:var(--accent)}
+.bell{position:relative;border:1px solid var(--line);background:var(--surface);border-radius:8px;width:36px;height:36px;display:grid;place-items:center;flex:none}
+.bell b{position:absolute;top:-5px;right:-5px;background:var(--wait);color:var(--surface);font-size:10px;min-width:17px;height:17px;border-radius:9px;display:grid;place-items:center;padding:0 4px}
+.sample{font-size:11px;color:var(--muted);border:1px dashed var(--line);border-radius:6px;padding:3px 7px;white-space:nowrap}
+
+main{max-width:1320px;margin:0 auto;padding-block:20px 60px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:20px}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:16px;min-width:0}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.spacer{flex:1}
+
+/* usage */
+.usage{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px}
+.tile{display:grid;gap:6px;align-content:start}
+.tile .big{font-family:var(--mono);font-size:24px;font-weight:600;font-variant-numeric:tabular-nums}
+.tile small{color:var(--muted);font-size:12px}
+.meter{height:7px;border-radius:4px;background:var(--surface-2);overflow:hidden}
+.meter i{display:block;height:100%;border-radius:4px;background:var(--accent)}
+.meter.warn i{background:var(--wait)}.meter.crit i{background:var(--crit)}
+.spark{width:100%;height:46px;display:block}
+
+/* pastilles d'état */
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;border-radius:999px;padding:3px 9px;white-space:nowrap}
+.pill::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.s-run{color:var(--run);background:var(--run-soft)}.s-run::before{animation:pulse 1.4s infinite}
+.s-input{color:var(--wait);background:var(--wait-soft)}
+.s-done{color:var(--ok);background:var(--ok-soft)}
+.s-idle{color:var(--idle);background:var(--idle-soft)}
+@keyframes pulse{50%{opacity:.25}}
+@media (prefers-reduced-motion:reduce){.s-run::before{animation:none}}
+
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{border:1px solid var(--line);background:var(--surface);border-radius:999px;padding:5px 11px;font-size:13px;color:var(--muted)}
+.chip[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.chip .num{font-size:12px;margin-left:4px}
+
+/* alerte */
+.attention{border:1px solid var(--wait);background:var(--wait-soft);border-radius:var(--r);padding:12px 14px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.attention p{margin:0;flex:1;min-width:220px}
+
+/* cartes de session */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:14px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:14px;display:grid;gap:11px;min-width:0;border-top:3px solid var(--line)}
+.card.st-input{border-top-color:var(--wait)}.card.st-run{border-top-color:var(--run)}.card.st-done{border-top-color:var(--ok)}
+.card header{display:flex;gap:8px;align-items:flex-start}
+.card header div{min-width:0;flex:1}
+.card .name{font-weight:600;font-size:15px}
+.path{font-family:var(--mono);font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.q{background:var(--surface-2);border-radius:7px;padding:8px 10px;font-size:13px}
+.q .label{display:flex;justify-content:space-between;margin-bottom:3px}
+.wait-note{font-size:13px;color:var(--wait);font-weight:500}
+.kv{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.kv div{display:grid;gap:1px}
+.kv b{font-family:var(--mono);font-weight:500;font-size:13px;font-variant-numeric:tabular-nums}
+.ctxline{display:grid;gap:4px}
+.ctxline .row{justify-content:space-between;font-size:12px}
+.actions{display:flex;gap:6px;flex-wrap:wrap}
+.btn{border:1px solid var(--line);background:var(--surface);border-radius:7px;padding:6px 10px;font-size:13px;font-weight:500;display:inline-flex;gap:6px;align-items:center}
+.btn:hover{border-color:var(--accent)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn.cmd{font-family:var(--mono);font-size:12px}
+.btn.danger{color:var(--crit)}
+.btn.confirm{background:var(--crit);border-color:var(--crit);color:var(--surface)}
+
+/* vue session */
+.sess-head{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.sess-head h1{font-size:20px}
+.select{border:1px solid var(--line);background:var(--surface);border-radius:7px;padding:6px 8px;font:inherit;color:var(--fg)}
+.split{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:16px;align-items:start}
+@media (max-width:900px){.split{grid-template-columns:minmax(0,1fr)}}
+.chat{display:flex;flex-direction:column;gap:12px;max-height:560px;overflow-y:auto;padding-right:4px}
+.msg{display:grid;gap:4px;max-width:92%}
+.msg .who{font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.06em}
+.msg .body{border-radius:9px;padding:9px 12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.user{align-self:flex-end}.msg.user .body{background:var(--accent);color:var(--on-accent)}
+.msg.claude .body{background:var(--surface-2)}
+.msg.tool .body{font-family:var(--mono);font-size:12px;background:transparent;border:1px dashed var(--line);color:var(--muted)}
+.ask{border:1px solid var(--wait);background:var(--wait-soft);border-radius:9px;padding:12px;display:grid;gap:9px}
+.ask code{font-family:var(--mono);background:var(--surface);padding:2px 6px;border-radius:5px;font-size:12px}
+.composer{display:grid;gap:8px;border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+.composer textarea{width:100%;min-height:62px;resize:vertical;border:1px solid var(--line);border-radius:8px;padding:9px 10px;font:inherit;background:var(--surface);color:var(--fg)}
+.stack{display:grid;gap:16px;min-width:0}
+.ctxbar{display:flex;height:14px;border-radius:5px;overflow:hidden;background:var(--surface-2)}
+.ctxbar i{display:block;height:100%}
+.legend{display:grid;gap:5px;font-size:12.5px}
+.legend div{display:grid;grid-template-columns:12px 1fr auto auto;gap:8px;align-items:center}
+.legend span.sw{width:10px;height:10px;border-radius:3px}
+.legend .num{color:var(--muted);font-size:12px;min-width:46px;text-align:right}
+.bars{width:100%;height:120px;display:block}
+.agent{border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.agent>button{width:100%;display:grid;grid-template-columns:1fr auto;gap:4px 10px;text-align:left;padding:10px 12px;background:var(--surface);border:0}
+.agent>button .path{grid-column:1/-1}
+.agent .detail{padding:10px 12px;border-top:1px solid var(--line);background:var(--surface-2);display:grid;gap:8px;font-size:13px}
+.agent dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0}
+.agent dt{color:var(--muted)}.agent dd{margin:0;font-family:var(--mono);font-size:12px;overflow-wrap:anywhere}
+.tools{display:flex;gap:5px;flex-wrap:wrap}
+.tools span{font-family:var(--mono);font-size:11.5px;border:1px solid var(--line);border-radius:5px;padding:1px 6px;background:var(--surface)}
+.qlist{margin:0;padding-left:20px;display:grid;gap:6px;font-size:13px}
+.qlist .mono{color:var(--muted);font-size:11.5px;margin-right:6px}
+
+/* console */
+.term{background:var(--term-bg);color:var(--term-fg);border-radius:var(--r);padding:16px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.5;margin:0}
+.term .d{color:var(--term-dim)}.term .a{color:var(--term-acc)}.term .o{color:var(--term-ok)}.term .w{color:var(--term-wait)}.term .c{color:var(--term-crit)}.term .b{font-weight:600}
+.cmds{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:8px}
+.cmds div{display:grid;gap:2px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.cmds code{font-family:var(--mono);font-size:12.5px;color:var(--accent)}
+.cmds span{font-size:12.5px;color:var(--muted)}
+
+/* notifications */
+.notif{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:start;padding:12px 0;border-bottom:1px solid var(--line)}
+.notif:last-child{border-bottom:0}
+.notif p{margin:2px 0 0;color:var(--muted);font-size:13px}
+.notif time{font-size:12px;color:var(--muted);font-family:var(--mono)}
+.toggle{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.toggle:last-child{border-bottom:0}
+.toggle small{display:block;color:var(--muted)}
+.sw-t{appearance:none;width:38px;height:22px;border-radius:11px;background:var(--surface-2);border:1px solid var(--line);position:relative;flex:none;cursor:pointer}
+.sw-t::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--muted);transition:left .15s}
+.sw-t:checked{background:var(--accent);border-color:var(--accent)}.sw-t:checked::after{left:18px;background:var(--on-accent)}
+.phone{max-width:340px;border:1px solid var(--line);border-radius:14px;background:var(--surface-2);padding:12px;display:grid;gap:8px}
+.push{background:var(--surface);border-radius:10px;padding:10px 12px;font-size:13px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.push b{display:block}
+
+/* architecture */
+table{border-collapse:collapse;width:100%;font-size:13px}
+.tw{overflow-x:auto}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--muted);font-size:12px}
+td code{font-family:var(--mono);font-size:12px}
+.conf{font-size:11.5px;font-weight:600;border-radius:5px;padding:2px 6px;white-space:nowrap}
+.conf.c1{color:var(--ok);background:var(--ok-soft)}.conf.c2{color:var(--run);background:var(--run-soft)}.conf.c3{color:var(--wait);background:var(--wait-soft)}
+.prose{max-width:72ch;display:grid;gap:10px}
+.prose p{margin:0}
+pre.mermaid{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:12px;overflow-x:auto}
+
+/* nouvelle session */
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:14px}
+.field{display:grid;gap:5px;min-width:0}
+.field.wide{grid-column:1/-1}
+.field input[type=text],.field select,.field textarea{width:100%;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;background:var(--surface);color:var(--fg)}
+.field textarea{min-height:80px;resize:vertical}
+.field small{color:var(--muted);font-size:12px}
+.seg{display:flex;gap:4px;flex-wrap:wrap}
+.seg label{border:1px solid var(--line);border-radius:7px;padding:6px 10px;cursor:pointer;font-size:13px}
+.seg input{position:absolute;opacity:0;pointer-events:none}
+.seg label:has(input:checked){border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
+.seg label:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+.check{display:flex;gap:8px;align-items:center}
+.recent{display:flex;gap:6px;flex-wrap:wrap}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(18px + env(safe-area-inset-bottom,0px));background:var(--fg);color:var(--bg);padding:9px 14px;border-radius:8px;font-size:13px;z-index:20;max-width:calc(100% - 32px)}
+@media (max-width:560px){.sample{display:none}.kv{grid-template-columns:repeat(2,1fr)}.brand span{display:none}}
+</style>
+
+<header class="appbar"><div class="appbar-in">
+  <div class="brand">
+    <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x="10" y="2" width="2" height="18" rx="1" fill="var(--muted)"/><path d="M12 3h7l-3 3 3 3h-7z" fill="var(--accent)"/><path d="M10 9H3l3 3-3 3h7z" fill="var(--wait)"/></svg>
+    <span>Sémaphore</span>
+  </div>
+  <nav class="tabs" aria-label="Vues">
+    <a href="#vue-globale">Vue globale</a>
+    <a href="#session">Session</a>
+    <a href="#console">Console</a>
+    <a href="#alertes">Notifications</a>
+    <a href="#architecture">Architecture</a>
+  </nav>
+  <span class="sample">Données d'exemple</span>
+  <a class="bell" href="#alertes" aria-label="Notifications non lues"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><b id="bellCount">3</b></a>
+</div></header>
+
+<main id="app"></main>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+const K=n=>n>=1e6?(n/1e6).toFixed(1).replace('.',',')+' M':n>=1e3?Math.round(n/1e3)+' k':String(n);
+const pct=(a,b)=>Math.round(a/b*100);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const ST={run:['En cours','s-run'],input:['Attend une réponse','s-input'],done:['Terminée','s-done'],idle:['Inactive','s-idle']};
+
+const sessions=[
+ {id:'quorum',name:'Quorum · vote anonyme',cwd:'~/Projects/quorum',branch:'feature/vote-anonyme',status:'input',since:'3 min',model:'Opus 5.5',ctx:148e3,max:200e3,tin:61e3,tout:38e3,cache:2.41e6,cost:6.85,tmux:'cc:1',
+  waiting:'Autorisation demandée : dotnet ef database update',
+  questions:['Ajoute le vote anonyme aux scrutins, avec un compteur de participation visible','Le compteur doit-il apparaître avant la clôture ?','Garde la contrainte d\'un seul vote par membre','Lance les tests du module Ballot'],
+  agents:[
+   {name:'dotnet-developer',model:'Sonnet 5.5',effort:'high',status:'done',dur:'6 min 12 s',tokens:41200,tools:{Read:18,Grep:9,Edit:7,Bash:4},prompt:'Ajoute IsAnonymous à Ballot, découple VoterId du bulletin, migration EF Core.',report:'Migration AddAnonymousBallot créée ; 12 tests passent ; VoterId déplacé dans Participation.'},
+   {name:'angular-developer',model:'Sonnet 5.5',effort:'high',status:'run',dur:'2 min 40 s',tokens:18900,tools:{Read:11,Edit:3},prompt:'Case « vote anonyme » dans le formulaire de scrutin + compteur de participation.',report:'En cours : poll-form.component.ts'},
+   {name:'reviewer',model:'Sonnet 5.5',effort:'high',status:'queued',dur:'—',tokens:0,tools:{},prompt:'Revue finale de la MR vote anonyme.',report:'En attente des deux agents.'}],
+  turns:[12,18,9,31,22,14,41,27,19,35,24,16]},
+ {id:'sgeelt',name:'SGeelt · import de factures PDF',cwd:'~/Projects/millesime',branch:'feature/import-facture',status:'run',since:'en cours depuis 11 min',model:'Opus 5.5',ctx:96e3,max:200e3,tin:44e3,tout:29e3,cache:1.62e6,cost:4.12,tmux:'cc:2',
+  questions:['Permets d\'importer une facture PDF de caviste et de créer les vins détectés','Utilise le prix de la facture comme prix d\'achat'],
+  agents:[{name:'dotnet-developer',model:'Sonnet 5.5',effort:'high',status:'run',dur:'8 min 03 s',tokens:52300,tools:{Read:22,Edit:9,Bash:6},prompt:'Endpoint POST /api/invoices + extraction des lignes.',report:'En cours : InvoiceParser.cs'},
+          {name:'tester',model:'Sonnet 5.5',effort:'high',status:'run',dur:'1 min 55 s',tokens:9800,tools:{Read:6,Write:2},prompt:'Tests de InvoiceParser sur 3 factures types.',report:'En cours'}],
+  turns:[15,26,33,21,38,29,17]},
+ {id:'maisonnee',name:'Maisonnée · rappels push',cwd:'~/Projects/tasks',branch:'feature/rappels',status:'run',since:'en cours depuis 4 min',model:'Opus 5.5',ctx:171e3,max:200e3,tin:73e3,tout:51e3,cache:3.05e6,cost:8.40,tmux:'cc:3',
+  questions:['Envoie un rappel push la veille d\'une tâche liée à un anniversaire','Ajoute un réglage pour couper les rappels le week-end','Corrige le fuseau horaire des rappels'],agents:[],turns:[22,31,18,44,39,27,33,48,21,36]},
+ {id:'intervo',name:'Intervo · build iOS',cwd:'~/Projects/workouttimer',branch:'main',status:'done',since:'terminée il y a 22 min',model:'Sonnet 5.5',ctx:61e3,max:200e3,tin:18e3,tout:12e3,cache:640e3,cost:0.92,tmux:'cc:4',
+  questions:['Relance le build iOS dans le cloud et vérifie la signature'],agents:[],turns:[8,14,11,9]},
+ {id:'cymanage',name:'CyManage · export comptable',cwd:'~/Projects/cymanage',branch:'main',status:'done',since:'terminée il y a 1 h',model:'Opus 5.5',ctx:118e3,max:200e3,tin:52e3,tout:33e3,cache:1.94e6,cost:5.31,tmux:'cc:5',
+  questions:['Ajoute l\'export FEC des écritures du mois','Le séparateur doit être la barre verticale'],agents:[{name:'dotnet-developer',model:'Sonnet 5.5',effort:'high',status:'done',dur:'9 min 40 s',tokens:47800,tools:{Read:19,Edit:11,Bash:5},prompt:'Service FecExporter conforme à l\'article A47 A-1.',report:'Export FEC livré, 18 colonnes, tests verts.'}],turns:[19,28,24,35,30,22]},
+ {id:'echoes',name:'ECHOES · énigme du phare',cwd:'~/Projects/game',branch:'j0a',status:'idle',since:'inactive depuis 2 j',model:'Opus 5.5',ctx:23e3,max:200e3,tin:9e3,tout:7e3,cache:210e3,cost:0.48,tmux:'—',
+  questions:['Propose trois variantes de l\'énigme du phare pour le mode famille'],agents:[],turns:[6,11,9]},
+];
+const notifs=[
+ {s:'quorum',type:'input',title:'Quorum attend une autorisation',text:'dotnet ef database update — Autoriser ?',t:'14:52'},
+ {s:'intervo',type:'done',title:'Intervo a terminé',text:'Build iOS signé, archive envoyée sur TestFlight.',t:'14:33'},
+ {s:'maisonnee',type:'warn',title:'Maisonnée : contexte à 86 %',text:'Auto-compactage proche. Pensez à /compact.',t:'14:31'},
+ {s:'cymanage',type:'done',title:'CyManage a terminé',text:'Export FEC livré, 18 colonnes, tests verts.',t:'13:51'},
+];
+const hourly=[0,0,0,0,0,0,0,40,120,310,420,380,150,90,360,510,0,0,0,0,0,0,0,0]; // k tokens/heure (aujourd'hui jusqu'à 15 h)
+let filter='all', current='quorum', confirmClear=null, openAgent=null;
+
+function toast(m){const t=document.getElementById('toast');t.textContent=m;t.hidden=false;clearTimeout(toast.h);toast.h=setTimeout(()=>t.hidden=true,2600)}
+function meterCls(p){return p>=85?'crit':p>=70?'warn':''}
+function pill(s){const[l,c]=ST[s.status];return `<span class="pill ${c}">${l}</span>`}
+
+function sparkSVG(){const w=240,h=46,max=Math.max(...hourly),bw=w/24;
+ return `<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="Tokens par heure aujourd'hui">
+ <line x1="0" y1="${h-.5}" x2="${w}" y2="${h-.5}" stroke="var(--line)"/>
+ ${hourly.map((v,i)=>`<rect x="${i*bw+1}" y="${h-1-(v/max)*(h-4)}" width="${bw-2}" height="${(v/max)*(h-4)}" rx="1.5" fill="${i===15?'var(--accent)':'var(--accent-soft)'}"/>`).join('')}</svg>`}
+
+function usageTiles(){
+ const tot=sessions.reduce((a,s)=>a+s.tin+s.tout,0), cache=sessions.reduce((a,s)=>a+s.cache,0);
+ const t=(lab,p,sub)=>`<div class="panel tile"><span class="label">${lab}</span><span class="big">${p} %</span><div class="meter ${meterCls(p)}"><i style="width:${p}%"></i></div><small>${sub}</small></div>`;
+ return `<section class="usage" aria-label="Usage global">
+  ${t('Fenêtre de 5 h',62,'Réinitialisation à 18 h 40')}
+  ${t('Semaine · tous modèles',41,'Réinitialisation lundi 08 h 00')}
+  ${t('Semaine · Opus',58,'Le plus consommé : Maisonnée')}
+  <div class="panel tile"><span class="label">Aujourd'hui</span><span class="big">${K(tot)}</span><small>tokens entrée + sortie · ${K(cache)} lus en cache</small>${sparkSVG()}</div>
+ </section>`}
+
+function card(s){
+ const p=pct(s.ctx,s.max), q=s.questions[s.questions.length-1];
+ const clear=confirmClear===s.id?`<button class="btn cmd confirm" data-act="clear-ok" data-id="${s.id}">Confirmer /clear</button>`:`<button class="btn cmd danger" data-act="clear" data-id="${s.id}">/clear</button>`;
+ return `<article class="card st-${s.status}">
+  <header><div><div class="name">${esc(s.name)}</div><div class="path">${s.cwd} · ${s.branch} · ${s.model}</div></div>${pill(s)}</header>
+  ${s.waiting?`<div class="wait-note">⏵ ${esc(s.waiting)}</div>`:''}
+  <div class="q"><div class="label"><span>Dernière question</span><span class="num">${s.questions.length} au total</span></div>${esc(q)}</div>
+  <div class="ctxline"><div class="row"><span class="label">Contexte</span><span class="num">${K(s.ctx)} / ${K(s.max)} · ${p} %</span></div><div class="meter ${meterCls(p)}"><i style="width:${p}%"></i></div></div>
+  <div class="kv"><div><span class="label">Entrée</span><b>${K(s.tin)}</b></div><div><span class="label">Sortie</span><b>${K(s.tout)}</b></div><div><span class="label">Cache lu</span><b>${K(s.cache)}</b></div><div><span class="label">Équiv. API</span><b>${s.cost.toFixed(2).replace('.',',')} $</b></div></div>
+  <div class="row" style="font-size:12.5px;color:var(--muted)"><span>${s.agents.length?`${s.agents.filter(a=>a.status==='run').length} agent(s) actif(s) sur ${s.agents.length}`:'Aucun agent'}</span><span class="spacer"></span><span>${s.since}</span></div>
+  <div class="actions">
+   <button class="btn primary" data-act="open" data-id="${s.id}">Ouvrir</button>
+   <button class="btn" data-act="switch" data-id="${s.id}" title="Ouvre le terminal sur cette session">Basculer</button>
+   <span class="spacer"></span>
+   <button class="btn cmd" data-act="compact" data-id="${s.id}">/compact</button>${clear}
+  </div></article>`}
+
+function viewOverview(){
+ const counts={all:sessions.length};for(const s of sessions)counts[s.status]=(counts[s.status]||0)+1;
+ const order={input:0,run:1,done:2,idle:3};
+ const list=sessions.filter(s=>filter==='all'||s.status===filter).sort((a,b)=>order[a.status]-order[b.status]);
+ const waiting=sessions.filter(s=>s.status==='input');
+ const chip=(k,l)=>`<button class="chip" aria-pressed="${filter===k}" data-filter="${k}">${l}<span class="num">${counts[k]||0}</span></button>`;
+ return `${usageTiles()}
+ ${waiting.length?`<div class="attention"><span class="pill s-input">Action requise</span><p><b>${esc(waiting[0].name)}</b> : ${esc(waiting[0].waiting)}</p><button class="btn primary" data-act="open" data-id="${waiting[0].id}">Répondre</button></div>`:''}
+ <section style="display:grid;gap:12px"><div class="row"><h2>Sessions</h2><span class="spacer"></span>
+  <div class="chips">${chip('all','Toutes')}${chip('run','En cours')}${chip('input','En attente')}${chip('done','Terminées')}${chip('idle','Inactives')}</div><a class="btn primary" href="#nouvelle">+ Nouvelle session</a></div>
+  <div class="grid">${list.map(card).join('')}</div></section>`}
+
+function contextParts(s){
+ const fixed=[['Prompt système',3100,'var(--idle)'],['Outils système',14800,'var(--muted)'],['Outils MCP',9600,'var(--run)'],['Agents personnalisés',1200,'var(--accent)'],['Mémoire (CLAUDE.md, MEMORY.md)',4400,'var(--ok)'],['Compétences',2000,'var(--wait)']];
+ const used=fixed.reduce((a,f)=>a+f[1],0);
+ return [...fixed,['Messages',Math.max(0,s.ctx-used),'var(--crit)'],['Libre',Math.max(0,s.max-s.ctx-33000),'var(--surface-2)'],['Tampon d\'auto-compactage',33000,'var(--line)']]}
+
+function chatFor(s){
+ if(s.id!=='quorum')return s.questions.map((q,i)=>`<div class="msg user"><span class="who">Vous</span><div class="body">${esc(q)}</div></div>
+  <div class="msg claude"><span class="who">Claude</span><div class="body">${i===s.questions.length-1&&s.status==='run'?'Je m\'en occupe…':'C\'est fait. Résumé de la modification et des fichiers touchés.'}</div></div>`).join('');
+ return `
+ <div class="msg user"><span class="who">Vous · 14:21</span><div class="body">Ajoute le vote anonyme aux scrutins, avec un compteur de participation visible</div></div>
+ <div class="msg claude"><span class="who">Claude · 14:22</span><div class="body">Analyse : Ballot porte aujourd'hui VoterId, ce qui rend le vote traçable. Je sépare la participation (qui a voté) du bulletin (pour quoi). Je délègue le back à dotnet-developer et le front à angular-developer.</div></div>
+ <div class="msg tool"><div class="body">▸ Agent dotnet-developer · terminé · 41 k tokens · 6 min 12 s</div></div>
+ <div class="msg tool"><div class="body">▸ Agent angular-developer · en cours · 19 k tokens</div></div>
+ <div class="msg claude"><span class="who">Claude · 14:51</span><div class="body">La migration AddAnonymousBallot est prête. Je dois l'appliquer à la base locale avant de lancer les tests d'intégration.</div></div>
+ <div class="ask"><b>Autoriser cette commande ?</b><code>dotnet ef database update --project src/Quorum.Api</code>
+  <div class="actions"><button class="btn primary" data-act="answer" data-v="Oui">Oui</button><button class="btn" data-act="answer" data-v="Oui, toujours pour dotnet ef">Oui, toujours pour dotnet ef</button><button class="btn" data-act="answer" data-v="Non">Non, et préciser…</button></div></div>`}
+
+function barsSVG(turns){const w=320,h=120,pad=22,max=Math.max(...turns),bw=(w-pad)/turns.length;
+ const ticks=[0,Math.round(max/2),max];
+ return `<svg class="bars" viewBox="0 0 ${w} ${h}" role="img" aria-label="Tokens par tour">
+ ${ticks.map(t=>{const y=h-14-(t/max)*(h-24);return `<line x1="${pad}" x2="${w}" y1="${y}" y2="${y}" stroke="var(--line)" stroke-dasharray="${t?'3 3':''}"/><text x="${pad-4}" y="${y+3}" text-anchor="end" font-size="9" fill="var(--muted)" font-family="IBM Plex Mono,monospace">${t}k</text>`}).join('')}
+ ${turns.map((v,i)=>{const bh=(v/max)*(h-24);return `<rect x="${pad+i*bw+2}" y="${h-14-bh}" width="${bw-4}" height="${bh}" rx="2" fill="${i===turns.length-1?'var(--accent)':'var(--accent-soft)'}"/><text x="${pad+i*bw+bw/2}" y="${h-3}" text-anchor="middle" font-size="9" fill="var(--muted)" font-family="IBM Plex Mono,monospace">${i+1}</text>`}).join('')}</svg>`}
+
+function agentBlock(a,i){const open=openAgent===i;const st={run:'s-run',done:'s-done',queued:'s-idle'}[a.status];const lab={run:'En cours',done:'Terminé',queued:'En file'}[a.status];
+ return `<div class="agent"><button data-act="agent" data-i="${i}" aria-expanded="${open}"><b>${a.name}</b><span class="pill ${st}">${lab}</span><span class="path">${a.model} · effort ${a.effort} · ${K(a.tokens)} tokens · ${a.dur}</span></button>
+ ${open?`<div class="detail"><dl><dt>Consigne</dt><dd>${esc(a.prompt)}</dd><dt>Rapport</dt><dd>${esc(a.report)}</dd><dt>Transcription</dt><dd>subagents/agent-a515eae0….jsonl</dd></dl>
+  <div class="tools">${Object.entries(a.tools).map(([k,v])=>`<span>${k} × ${v}</span>`).join('')||'<span>aucun outil encore</span>'}</div>
+  <div class="actions">${a.status==='run'?'<button class="btn danger" data-act="stop-agent">Arrêter l\'agent</button>':''}<button class="btn" data-act="noop">Voir la transcription</button></div></div>`:''}</div>`}
+
+function viewSession(){
+ const s=sessions.find(x=>x.id===current), parts=contextParts(s), p=pct(s.ctx,s.max);
+ return `<div class="sess-head"><h1>${esc(s.name)}</h1>${pill(s)}<span class="spacer"></span>
+  <label class="label" for="sessPick">Session</label><select class="select" id="sessPick">${sessions.map(x=>`<option value="${x.id}" ${x.id===s.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>
+  <button class="btn" data-act="switch" data-id="${s.id}">Basculer dans le terminal</button></div>
+ <div class="path">${s.cwd} · branche ${s.branch} · ${s.model} · tmux ${s.tmux}</div>
+ <div class="split">
+  <section class="panel"><div class="row" style="margin-bottom:12px"><h2>Conversation</h2><span class="spacer"></span><span class="label">${s.questions.length} questions</span></div>
+   <div class="chat" id="chat">${chatFor(s)}</div>
+   <form class="composer" id="composer"><label class="label" for="prompt">Écrire à Claude dans cette session</label>
+    <textarea id="prompt" placeholder="Votre message, ou une commande comme /context"></textarea>
+    <div class="actions"><button class="btn cmd" type="button" data-act="compact" data-id="${s.id}">/compact</button><button class="btn cmd danger" type="button" data-act="clear" data-id="${s.id}">/clear</button><button class="btn cmd" type="button" data-act="cmd" data-v="/context">/context</button><button class="btn cmd" type="button" data-act="cmd" data-v="Échap">Interrompre (Échap)</button><span class="spacer"></span><button class="btn primary" type="submit">Envoyer</button></div>
+   </form></section>
+  <div class="stack">
+   <section class="panel" style="display:grid;gap:10px"><div class="row"><h2>Contexte</h2><span class="spacer"></span><span class="num">${K(s.ctx)} / ${K(s.max)} · ${p} %</span></div>
+    <div class="ctxbar">${parts.map(x=>`<i title="${x[0]}" style="width:${x[1]/s.max*100}%;background:${x[2]}"></i>`).join('')}</div>
+    <div class="legend">${parts.map(x=>`<div><span class="sw" style="background:${x[2]}"></span><span>${x[0]}</span><span class="num">${K(x[1])}</span><span class="num">${(x[1]/s.max*100).toFixed(1).replace('.',',')} %</span></div>`).join('')}</div></section>
+   <section class="panel" style="display:grid;gap:10px"><div class="row"><h2>Consommation</h2><span class="spacer"></span><span class="label">tokens par tour</span></div>
+    <div class="kv"><div><span class="label">Entrée</span><b>${K(s.tin)}</b></div><div><span class="label">Sortie</span><b>${K(s.tout)}</b></div><div><span class="label">Cache lu</span><b>${K(s.cache)}</b></div><div><span class="label">Équiv. API</span><b>${s.cost.toFixed(2).replace('.',',')} $</b></div></div>
+    ${barsSVG(s.turns)}</section>
+   <section class="panel" style="display:grid;gap:10px"><div class="row"><h2>Agents</h2><span class="spacer"></span><span class="label">${s.agents.length} lancé(s)</span></div>
+    ${s.agents.length?s.agents.map(agentBlock).join(''):'<p style="margin:0;color:var(--muted)">Aucun sous-agent dans cette session.</p>'}</section>
+   <section class="panel" style="display:grid;gap:10px"><h2>Questions posées</h2><ol class="qlist">${s.questions.map((q,i)=>`<li><span class="mono">#${i+1}</span>${esc(q)}</li>`).join('')}</ol></section>
+  </div></div>`}
+
+function viewConsole(){
+ const row=s=>{const p=pct(s.ctx,s.max),c=p>=85?'c':p>=70?'w':'o',bar='█'.repeat(Math.round(p/10))+'░'.repeat(10-Math.round(p/10));
+  const st={run:'<span class="a">● en cours </span>',input:'<span class="w">◆ attente  </span>',done:'<span class="o">✓ terminée </span>',idle:'<span class="d">○ inactive </span>'}[s.status];
+  return ` ${s.id===current?'<span class="a b">▶</span>':' '} ${s.id.padEnd(10)} ${st} <span class="${c}">${bar}</span> ${String(p).padStart(3)} %  ${K(s.tin+s.tout).padStart(5)}  ${String(s.agents.length).padStart(2)} ag.  <span class="d">${esc(s.questions[s.questions.length-1].slice(0,38))}…</span>`};
+ return `<section style="display:grid;gap:12px"><h2>Console · <code class="mono">sem</code></h2>
+ <p style="margin:0;color:var(--muted);max-width:72ch">Même moteur que la PWA, rendu dans le terminal. Les sessions tournent dans des fenêtres tmux ; « Basculer » fait un <code class="mono">tmux switch-client</code> vers la bonne fenêtre.</p>
+<pre class="term" aria-label="Rendu de la console"><span class="d">┌─</span> <span class="b">Sémaphore</span> <span class="d">──────────────────────────────── 15:04 ─ 5 h : </span><span class="w">62 %</span><span class="d"> ─ semaine : </span><span class="o">41 %</span><span class="d"> ─┐</span>
+<span class="d">│</span>   session    état        contexte          tokens  agents  dernière question
+${sessions.map(row).join('\n')}
+<span class="d">├────────────────────────────────────────────────────────────────────────────────┤</span>
+ <span class="w">◆ quorum</span> attend : <span class="b">dotnet ef database update</span>   <span class="d">[o] oui  [t] toujours  [n] non</span>
+<span class="d">├────────────────────────────────────────────────────────────────────────────────┤</span>
+ <span class="a">↑↓</span> choisir  <span class="a">⏎</span> basculer  <span class="a">n</span> nouvelle  <span class="a">r</span> répondre  <span class="a">c</span> /compact  <span class="a">x</span> /clear  <span class="a">a</span> agents  <span class="a">q</span> quitter
+<span class="d">└────────────────────────────────────────────────────────────────────────────────┘</span></pre>
+ <h3>Touche <code class="mono">n</code> : nouvelle session</h3>
+<pre class="term" aria-label="Formulaire de nouvelle session dans la console"><span class="d">┌─</span> <span class="b">Nouvelle session</span> <span class="d">─────────────────────────────────────────────┐</span>
+  Projet        <span class="a">▸ quorum</span>  <span class="d">millesime  tasks  workouttimer  … (/ pour filtrer)</span>
+  Nom           <span class="b">Quorum · export des résultats</span><span class="a">▌</span>
+  Modèle        <span class="a">(•) Opus</span>  ( ) Sonnet  ( ) Haiku        Effort  <span class="a">élevé</span>
+  Agent         <span class="a">Claude (orchestrateur)</span>  <span class="d">← → pour changer</span>
+  Autorisations <span class="a">demander</span>   <span class="d">acceptEdits  plan  auto</span>
+  Worktree      <span class="o">[x]</span> export-resultats
+  Message       <span class="d">Ajoute l'export CSV des résultats d'un scrutin clos…</span>
+<span class="d">├──────────────────────────────────────────────────────────────┤</span>
+ <span class="a">Tab</span> champ suivant   <span class="a">⏎</span> lancer et basculer   <span class="a">⇧⏎</span> lancer en arrière-plan   <span class="a">Échap</span> annuler
+<span class="d">└──────────────────────────────────────────────────────────────┘</span></pre>
+ <h3>Commandes</h3>
+ <div class="cmds">
+  <div><code>sem</code><span>Tableau interactif ci-dessus (rafraîchi en direct).</span></div>
+  <div><code>sem go quorum</code><span>Bascule le terminal sur la session, ou la reprend avec claude --resume.</span></div>
+  <div><code>sem new quorum -m "Ajoute l'export CSV"</code><span>Ouvre une session dans une nouvelle fenêtre tmux. Options : --model, --effort, --agent, --plan, --worktree, --from &lt;session&gt;, --bg (sans basculer).</span></div>
+  <div><code>sem send quorum "lance les tests"</code><span>Envoie un message à la session sans y basculer.</span></div>
+  <div><code>sem compact maisonnee</code> · <code>sem clear intervo</code><span>Envoie /compact ou /clear (clear demande confirmation).</span></div>
+  <div><code>sem agents quorum</code><span>Liste les sous-agents, leurs tokens, outils et rapports.</span></div>
+  <div><code>sem usage</code><span>Usage global : fenêtre de 5 h, semaine, tokens du jour par projet.</span></div>
+  <div><code>sem serve</code><span>Démarre le serveur local qui alimente la PWA et les notifications.</span></div>
+ </div></section>`}
+
+function viewAlerts(){
+ const ic={input:'s-input',done:'s-done',warn:'s-input'},lab={input:'Réponse attendue',done:'Terminée',warn:'Contexte'};
+ return `<div class="split">
+ <section class="panel"><div class="row" style="margin-bottom:4px"><h2>Notifications</h2><span class="spacer"></span><button class="btn" data-act="readall">Tout marquer comme lu</button></div>
+  ${notifs.map(n=>`<div class="notif"><span class="pill ${ic[n.type]}">${lab[n.type]}</span><div><b>${esc(n.title)}</b><p>${esc(n.text)}</p></div><div style="display:grid;gap:6px;justify-items:end"><time>${n.t}</time><button class="btn" data-act="open" data-id="${n.s}">Ouvrir</button></div></div>`).join('')}</section>
+ <div class="stack">
+  <section class="panel"><h2 style="margin-bottom:4px">Me prévenir quand</h2>
+   ${[['n1','Une session a terminé sa tâche','Hook Stop',true],['n2','Claude attend une réponse ou une autorisation','Hook Notification',true],['n3','Un sous-agent a terminé','Hook SubagentStop',false],['n4','Le contexte dépasse 85 %','Calcul Sémaphore',true],['n5','La fenêtre de 5 h dépasse 80 %','Calcul Sémaphore',true]].map(t=>`<div class="toggle"><label for="${t[0]}">${t[1]}<small>${t[2]}</small></label><input class="sw-t" type="checkbox" id="${t[0]}" ${t[3]?'checked':''}></div>`).join('')}</section>
+  <section class="panel"><h2 style="margin-bottom:4px">Canaux</h2>
+   ${[['c1','Push sur le téléphone (PWA)','Web Push, fonctionne écran verrouillé',true],['c2','Notification macOS','osascript, sur l\'iMac',true],['c3','Son','Seulement pour « réponse attendue »',false]].map(t=>`<div class="toggle"><label for="${t[0]}">${t[1]}<small>${t[2]}</small></label><input class="sw-t" type="checkbox" id="${t[0]}" ${t[3]?'checked':''}></div>`).join('')}</section>
+  <section class="panel" style="display:grid;gap:10px"><h2>Aperçu sur le téléphone</h2>
+   <div class="phone"><div class="push"><span class="label">Sémaphore · maintenant</span><b>Quorum attend une autorisation</b>dotnet ef database update<div class="actions" style="margin-top:8px"><button class="btn primary" data-act="answer" data-v="Oui">Autoriser</button><button class="btn" data-act="open" data-id="quorum">Ouvrir</button></div></div>
+   <div class="push"><span class="label">Sémaphore · 14:33</span><b>Intervo a terminé</b>Build iOS signé, archive envoyée.</div></div></section>
+ </div></div>`}
+
+function viewArchi(){
+ const r=(what,src,c,cl)=>`<tr><td>${what}</td><td>${src}</td><td><span class="conf ${cl}">${c}</span></td></tr>`;
+ return `<section class="prose"><h2>Comment Sémaphore obtient ses données</h2>
+ <p>Un démon local (<code class="mono">sem serve</code>) lit les fichiers de Claude Code, reçoit les hooks et pilote les sessions via tmux. La console et la PWA ne sont que deux affichages de ce démon. Accès distant depuis le téléphone : via un tunnel privé (Tailscale) plutôt qu'une exposition publique, puisque ce démon peut écrire dans vos sessions.</p></section>
+<pre class="mermaid">flowchart LR
+  subgraph iMac
+    CC1[claude · quorum] --- T[(tmux)]
+    CC2[claude · sgeelt] --- T
+    F[(~/.claude : sessions, projects/*.jsonl, subagents)]
+    CC1 -- hooks Stop / Notification --> D
+    D[sem serve] -- lit --> F
+    D -- send-keys / switch-client --> T
+  end
+  D -- WebSocket --> PWA[PWA téléphone / navigateur]
+  D -- Web Push --> PWA
+  TUI[sem · console] -- API locale --> D</pre>
+ <section class="panel"><div class="tw"><table><thead><tr><th>Information</th><th>Source</th><th>Fiabilité</th></tr></thead><tbody>
+  ${r('Liste des sessions vivantes, dossier, nom, état','<code>~/.claude/sessions/&lt;pid&gt;.json</code>','Vérifié en local','c1')}
+  ${r('Questions posées, réponses','<code>~/.claude/projects/&lt;dossier&gt;/&lt;session&gt;.jsonl</code> (messages user)','Vérifié en local','c1')}
+  ${r('Tokens par tour (entrée, sortie, cache)','champ <code>message.usage</code> des messages assistant du .jsonl','Vérifié en local','c1')}
+  ${r('Taille du contexte','usage du dernier tour : input + cache_read + cache_creation','Déduction solide','c2')}
+  ${r('Détail du contexte (outils, MCP, mémoire…)','commande <code>/context</code> envoyée à la session, sortie analysée','Déduction, fragile','c3')}
+  ${r('Sous-agents : consigne, outils, tokens, rapport','<code>&lt;session&gt;/subagents/agent-*.jsonl</code>','Vérifié en local','c1')}
+  ${r('Fin de tâche, attente de réponse','hooks <code>Stop</code>, <code>Notification</code>, <code>SubagentStop</code> → POST local','Documenté','c1')}
+  ${r('Envoyer un message, /clear, /compact','<code>tmux send-keys</code> dans la fenêtre de la session','Fiable si la session tourne dans tmux','c2')}
+  ${r('Usage global 5 h / semaine en %','aucune API publique ; repli sur la somme des tokens locaux','Non garanti','c3')}
+ </tbody></table></div></section>`}
+
+const projects=[['~/Projects/quorum','Quorum'],['~/Projects/millesime','SGeelt'],['~/Projects/tasks','Maisonnée'],['~/Projects/workouttimer','Intervo'],['~/Projects/cymanage','CyManage'],['~/Projects/game','ECHOES'],['~/Projects/semaphore','Sémaphore']];
+function viewNew(){
+ const seg=(n,opts,def)=>`<div class="seg" role="radiogroup">${opts.map(([v,l])=>`<label><input type="radio" name="${n}" value="${v}" ${v===def?'checked':''}>${l}</label>`).join('')}</div>`;
+ return `<div class="sess-head"><h1>Nouvelle session</h1><span class="spacer"></span><a class="btn" href="#vue-globale">Annuler</a></div>
+ <form class="panel" id="newForm" style="display:grid;gap:18px">
+  <div class="form">
+   <div class="field wide"><label class="label" for="nDir">Projet</label>
+    <select id="nDir">${projects.map(([p,l])=>`<option value="${p}">${l} · ${p}</option>`).join('')}</select>
+    <div class="recent">${projects.slice(0,4).map(([p,l])=>`<button type="button" class="chip" data-dir="${p}">${l}</button>`).join('')}</div></div>
+   <div class="field"><label class="label" for="nName">Nom de la session</label><input type="text" id="nName" value="Quorum · export des résultats"><small>Affiché dans Sémaphore et dans /resume.</small></div>
+   <div class="field"><label class="label" for="nAgent">Agent principal</label><select id="nAgent"><option value="">Claude (orchestrateur)</option><option>dotnet-developer</option><option>angular-developer</option><option>game-designer</option><option>reviewer</option></select></div>
+   <div class="field"><span class="label">Modèle</span>${seg('nModel',[['opus','Opus 5.5'],['sonnet','Sonnet 5.5'],['haiku','Haiku 5.5']],'opus')}</div>
+   <div class="field"><span class="label">Effort</span>${seg('nEffort',[['low','Faible'],['medium','Moyen'],['high','Élevé']],'high')}</div>
+   <div class="field wide"><span class="label">Autorisations</span>${seg('nPerm',[['default','Demander à chaque fois'],['acceptEdits','Accepter les modifications'],['plan','Plan d\'abord'],['auto','Auto']],'default')}<small>Lancée à distance, une session en mode Auto agit sans que vous soyez devant l'écran.</small></div>
+   <div class="field"><label class="check"><input type="checkbox" id="nWt" checked> Isoler dans un worktree git</label><input type="text" id="nBranch" value="export-resultats" aria-label="Nom du worktree"></div>
+   <div class="field"><label class="label" for="nFrom">Point de départ</label><select id="nFrom"><option value="">Conversation vierge</option>${sessions.map(s=>`<option value="${s.id}">Reprendre : ${esc(s.name)}</option>`).join('')}</select></div>
+   <div class="field wide"><label class="label" for="nMsg">Premier message (facultatif)</label><textarea id="nMsg">Ajoute l'export CSV des résultats d'un scrutin clos, accessible au propriétaire du groupe.</textarea></div>
+  </div>
+  <div class="field"><span class="label">Commande lancée sur l'iMac</span><pre class="term" id="nCmd"></pre></div>
+  <div class="actions"><span class="spacer"></span><a class="btn" href="#vue-globale">Annuler</a><button class="btn primary" type="submit">Lancer la session</button></div>
+ </form>`}
+function newCmd(){const v=id=>document.getElementById(id),r=n=>document.querySelector(`input[name=${n}]:checked`).value;
+ const dir=v('nDir').value,name=v('nName').value.trim()||'Sans nom',slug=dir.split('/').pop(),q=s=>`'${s.replace(/'/g,"'\\''")}'`;
+ const from=v('nFrom').value,fs=sessions.find(s=>s.id===from);
+ let c=`tmux new-window -t cc -n ${slug} -c ${dir} \\\n  claude -n ${q(name)} --model ${r('nModel')} --effort ${r('nEffort')}`;
+ if(v('nAgent').value)c+=` --agent ${v('nAgent').value}`;
+ if(r('nPerm')!=='default')c+=` --permission-mode ${r('nPerm')}`;
+ if(v('nWt').checked)c+=` \\\n  --worktree ${v('nBranch').value.trim()||slug}`;
+ if(fs)c+=` --resume 5fd3bd24-…`;
+ if(v('nMsg').value.trim())c+=` \\\n  ${q(v('nMsg').value.trim())}`;
+ v('nCmd').textContent=c;v('nBranch').disabled=!v('nWt').checked}
+const routes={nouvelle:viewNew,'vue-globale':viewOverview,session:viewSession,console:viewConsole,alertes:viewAlerts,architecture:viewArchi};
+function render(){const h=location.hash.slice(1);const r=routes[h]?h:'vue-globale';
+ document.querySelectorAll('.tabs a').forEach(a=>a.setAttribute('aria-current',a.getAttribute('href')==='#'+r?'page':'false'));
+ document.getElementById('app').innerHTML=routes[r]();
+ if(r==='session'){const c=document.getElementById('chat');c.scrollTop=c.scrollHeight}
+ if(r==='nouvelle')newCmd()}
+document.addEventListener('input',e=>{if(e.target.closest('#newForm'))newCmd()});
+window.addEventListener('hashchange',()=>{openAgent=null;render();window.scrollTo(0,0)});
+
+document.addEventListener('click',e=>{
+ const f=e.target.closest('[data-filter]');if(f){filter=f.dataset.filter;render();return}
+ const d=e.target.closest('[data-dir]');if(d){document.getElementById('nDir').value=d.dataset.dir;newCmd();return}
+ const b=e.target.closest('[data-act]');if(!b)return;const id=b.dataset.id,s=sessions.find(x=>x.id===id),a=b.dataset.act;
+ if(a==='open'){current=id;location.hash==='#session'?render():location.hash='session'}
+ else if(a==='switch')toast(`tmux switch-client → ${s.tmux} (${s.name})`);
+ else if(a==='compact')toast(`/compact envoyé à ${s.name}`);
+ else if(a==='clear'){if(location.hash==='#session'&&confirmClear!==id){confirmClear=id;b.textContent='Confirmer /clear';b.classList.add('confirm');return}confirmClear=id;render()}
+ else if(a==='clear-ok'){confirmClear=null;toast(`/clear envoyé à ${s.name}`);render()}
+ else if(a==='answer'){const q=sessions[0];q.status='run';q.waiting='';q.since='reprise à l\'instant';document.getElementById('bellCount').textContent='2';toast(`Réponse « ${b.dataset.v} » envoyée à Quorum`);render()}
+ else if(a==='agent'){const i=+b.dataset.i;openAgent=openAgent===i?null:i;render()}
+ else if(a==='cmd')toast(`${b.dataset.v} envoyé à la session`);
+ else if(a==='stop-agent')toast('Arrêt demandé à l\'agent');
+ else if(a==='readall'){document.getElementById('bellCount').hidden=true;toast('Notifications marquées comme lues')}
+});
+document.addEventListener('change',e=>{if(e.target.id==='sessPick'){current=e.target.value;openAgent=null;render()}});
+document.addEventListener('submit',e=>{if(e.target.id==='newForm'){e.preventDefault();const g=id=>document.getElementById(id).value,dir=g('nDir'),msg=g('nMsg').trim(),id='s'+Date.now();
+  sessions.unshift({id,name:g('nName').trim()||'Sans nom',cwd:dir,branch:document.getElementById('nWt').checked?'worktree-'+(g('nBranch').trim()||'session'):'main',status:'run',since:'démarrée à l\'instant',model:{opus:'Opus 5.5',sonnet:'Sonnet 5.5',haiku:'Haiku 5.5'}[document.querySelector('input[name=nModel]:checked').value],ctx:31e3,max:200e3,tin:0,tout:0,cache:0,cost:0,tmux:'cc:'+(sessions.length+1),questions:[msg||'(session ouverte sans message)'],agents:[],turns:[1]});
+  current=id;toast('Session lancée dans tmux');location.hash='session';return}
+ if(e.target.id!=='composer')return;e.preventDefault();const t=document.getElementById('prompt'),v=t.value.trim();if(!v)return;
+ const c=document.getElementById('chat');c.insertAdjacentHTML('beforeend',`<div class="msg user"><span class="who">Vous · maintenant</span><div class="body">${esc(v)}</div></div><div class="msg claude"><span class="who">Claude</span><div class="body">…</div></div>`);c.scrollTop=c.scrollHeight;t.value='';toast('Message envoyé via tmux send-keys')});
+render();
+</script>
