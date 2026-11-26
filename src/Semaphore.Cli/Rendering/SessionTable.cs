@@ -3,9 +3,22 @@ using Spectre.Console;
 
 namespace Semaphore.Cli.Rendering;
 
+/// <summary>Apparence du tableau des sessions.</summary>
+/// <param name="Roomy">Bordure légère et marges de 2 (sinon : sans bordure, marges minimales, une ligne par session).</param>
+/// <param name="Highlight">Ligne sélectionnée en couleur sur toute sa largeur (en plus de ▶).</param>
+/// <param name="RowSeparators">Une ligne vide entre les sessions.</param>
+public sealed record TableStyle(bool Roomy, bool Highlight = false, bool RowSeparators = false)
+{
+    public static readonly TableStyle Compact = new(false);
+    /// <summary>Pour <c>sem ls</c> : bordure légère, marges de 2, pas d'espace entre les sessions.</summary>
+    public static readonly TableStyle List = new(true);
+    /// <summary>Pour le tableau de bord aéré.</summary>
+    public static readonly TableStyle Dashboard = new(true, Highlight: true, RowSeparators: true);
+}
+
 /// <summary>
-/// Tableau des sessions : une ligne par session quelle que soit la largeur. Les colonnes facultatives
-/// (tokens, lieu, agents, dernière question) disparaissent quand la largeur manque.
+/// Tableau des sessions. Les colonnes facultatives (tokens, lieu, agents, dernière question) disparaissent quand la
+/// largeur manque ; en mode compact, une ligne par session quelle que soit la largeur.
 /// </summary>
 public static class SessionTable
 {
@@ -18,20 +31,28 @@ public static class SessionTable
     private const int TokensWidth = 5;
     private const int AgentsWidth = 5;
     private const int QuestionMin = 14;
-    private const int Padding = 1; // espace à droite de chaque colonne
+    private const int Padding = 1; // mode compact : espace à droite de chaque colonne
+
+    /// <summary>Largeur minimale du terminal pour le mode aéré.</summary>
+    public const int RoomyMinWidth = 100;
+
+    private const int RoomyPad = 2;                       // marge intérieure de chaque côté d'une cellule
+    private const int RoomyExtra = RoomyPad * 2 + 1;      // marges + une bordure verticale par colonne
 
     /// <summary>Colonnes retenues pour une largeur de terminal donnée.</summary>
-    public sealed record Layout(int NameWidth, bool Id, bool Tokens, bool Place, bool Agents, int QuestionWidth);
+    public sealed record Layout(int NameWidth, bool Id, bool Tokens, bool Place, bool Agents, int QuestionWidth, bool Roomy = false);
 
-    public static Layout ComputeLayout(int terminalWidth, bool showId = false)
+    public static Layout ComputeLayout(int terminalWidth, bool showId = false, bool roomy = false) =>
+        roomy ? ComputeRoomy(terminalWidth, showId) : ComputeCompact(terminalWidth, showId);
+
+    private static Layout ComputeCompact(int terminalWidth, bool showId)
     {
         var budget = Math.Max(40, terminalWidth - 1); // une colonne de marge : jamais d'écriture dans la dernière
         var used = NameMin + Padding + StateWidth + Padding + ContextWidth + Padding;
 
-        bool Fits(int width) => used + width + Padding <= budget;
         bool Take(int width)
         {
-            if (!Fits(width)) return false;
+            if (used + width + Padding > budget) return false;
             used += width + Padding;
             return true;
         }
@@ -52,30 +73,56 @@ public static class SessionTable
         return new Layout(name, id, tokens, place, agents, question);
     }
 
+    private static Layout ComputeRoomy(int terminalWidth, bool showId)
+    {
+        var budget = Math.Max(RoomyMinWidth - 1, terminalWidth - 1);
+        var used = 1 + (NameMax + RoomyExtra) + (StateWidth + RoomyExtra) + (ContextWidth + RoomyExtra); // 1 = bordure de droite
+
+        bool Take(int width)
+        {
+            if (used + width + RoomyExtra > budget) return false;
+            used += width + RoomyExtra;
+            return true;
+        }
+
+        var id = showId && Take(IdWidth);
+        var tokens = Take(TokensWidth);
+        var place = Take(PlaceWidth);
+        var agents = Take(AgentsWidth);
+
+        var remaining = budget - used;
+        var question = remaining >= QuestionMin + RoomyExtra ? Math.Min(remaining - RoomyExtra, 70) : 0;
+        return new Layout(NameMax, id, tokens, place, agents, question, Roomy: true);
+    }
+
     /// <summary>Largeur utile du terminal (sortie redirigée : 160).</summary>
     public static int TerminalWidth() => Console.IsOutputRedirected ? 160 : Math.Max(40, Console.WindowWidth);
 
     /// <summary>Tableau pour <paramref name="sessions"/> ; <paramref name="selectedId"/> met une ligne en évidence.</summary>
-    public static Table Build(IReadOnlyList<SessionView> sessions, int width, string? selectedId = null, bool showId = false)
+    public static Table Build(IReadOnlyList<SessionView> sessions, int width, string? selectedId = null, bool showId = false, TableStyle? style = null)
     {
-        var layout = ComputeLayout(width, showId);
-        var table = new Table().Border(TableBorder.None).HideRowSeparators();
+        style ??= TableStyle.Compact;
+        var layout = ComputeLayout(width, showId, style.Roomy);
+        var table = new Table().Border(style.Roomy ? TableBorder.Horizontal : TableBorder.None).BorderColor(Color.Grey);
+        table.HideRowSeparators();
 
-        // Largeurs fixes (contenu + 1 espace à droite) : la mise en page ne bouge pas quand le contenu change.
-        TableColumn Col(string title, int width, bool right = false)
-        {
-            var c = new TableColumn($"[grey]{title}[/]").NoWrap().Padding(new Padding(0, 0, Padding, 0)).Width(width + Padding);
-            return right ? c.RightAligned() : c;
-        }
+        var left = style.Roomy ? RoomyPad : 0;
+        var right = style.Roomy ? RoomyPad : Padding;
 
-        table.AddColumn(Col("session", layout.NameWidth));
-        if (layout.Id) table.AddColumn(Col("id", IdWidth));
-        table.AddColumn(Col("état", StateWidth));
-        if (layout.Place) table.AddColumn(Col("lieu", PlaceWidth));
-        table.AddColumn(Col("contexte", ContextWidth));
-        if (layout.Tokens) table.AddColumn(Col("tok.", TokensWidth, right: true));
-        if (layout.Agents) table.AddColumn(Col("ag.", AgentsWidth, right: true));
-        if (layout.QuestionWidth > 0) table.AddColumn(Col("dernière question", layout.QuestionWidth));
+        // Largeurs fixes : la mise en page ne bouge pas quand le contenu change. La marge est écrite dans la cellule
+        // (et non dans le padding de Spectre) pour que le surlignage de la ligne sélectionnée soit continu.
+        var columns = new List<(string Title, int Width, bool Right)> { ("session", layout.NameWidth, false) };
+        if (layout.Id) columns.Add(("id", IdWidth, false));
+        columns.Add(("état", StateWidth, false));
+        if (layout.Place) columns.Add(("lieu", PlaceWidth, false));
+        columns.Add(("contexte", ContextWidth, false));
+        if (layout.Tokens) columns.Add((style.Roomy ? "tokens" : "tok.", TokensWidth, true));
+        if (layout.Agents) columns.Add(("ag.", AgentsWidth, true));
+        if (layout.QuestionWidth > 0) columns.Add(("dernière question", layout.QuestionWidth, false));
+
+        foreach (var (title, w, isRight) in columns)
+            table.AddColumn(new TableColumn(Cell($"[bold grey]{title}[/]", w, isRight, left, right, highlight: false))
+                .NoWrap().Padding(new Padding(0)).Width(w + left + right));
 
         if (sessions.Count == 0)
         {
@@ -83,22 +130,46 @@ public static class SessionTable
             return table;
         }
 
-        foreach (var s in sessions)
+        for (var i = 0; i < sessions.Count; i++)
         {
+            var s = sessions[i];
+            if (i > 0 && style.RowSeparators) table.AddEmptyRow(); // aéré : une ligne vide entre les sessions
             var selected = s.Id == selectedId;
+            var highlight = selected && style.Highlight;
             var name = Fmt.Safe(s.Name, layout.NameWidth - 2);
-            var cells = new List<string> { (selected ? "[bold blue]▶[/] " : "  ") + (selected ? $"[bold]{name}[/]" : name) };
-            if (layout.Id) cells.Add($"[grey]{s.Id}[/]");
-            cells.Add(Fmt.StateShort(s.State));
-            if (layout.Place) cells.Add(Fmt.PlaceShort(s));
-            cells.Add(Fmt.ContextCompact(s));
-            if (layout.Tokens) cells.Add(Fmt.TokensShort(s.Tokens.Fresh));
-            if (layout.Agents) cells.Add(Fmt.Agents(s));
+            var cells = new List<(string Markup, int Width, bool Right)>
+            {
+                ((selected ? "[bold blue]▶[/] " : "  ") + (selected ? $"[bold]{name}[/]" : name), layout.NameWidth, false)
+            };
+            if (layout.Id) cells.Add(($"[grey]{s.Id}[/]", IdWidth, false));
+            cells.Add((Fmt.StateShort(s.State), StateWidth, false));
+            if (layout.Place) cells.Add((Fmt.PlaceShort(s), PlaceWidth, false));
+            cells.Add((Fmt.ContextCompact(s), ContextWidth, false));
+            if (layout.Tokens) cells.Add((Fmt.TokensShort(s.Tokens.Fresh), TokensWidth, true));
+            if (layout.Agents) cells.Add((Fmt.Agents(s), AgentsWidth, true));
             if (layout.QuestionWidth > 0)
-                cells.Add(s.LastQuestion is null ? "[grey]-[/]" : Fmt.Safe(s.LastQuestion, layout.QuestionWidth));
-            table.AddRow(cells.ToArray());
+                cells.Add((s.LastQuestion is null ? "[grey]-[/]" : Fmt.Safe(s.LastQuestion, layout.QuestionWidth), layout.QuestionWidth, false));
+
+            table.AddRow(cells.Select(c => Cell(c.Markup, c.Width, c.Right, left, right, highlight)).ToArray());
         }
         return table;
+    }
+
+    /// <summary>
+    /// Contenu d'une cellule : marges, texte complété à la largeur de la colonne, et surlignage (texte uni, gras, sur fond bleu)
+    /// pour la ligne sélectionnée.
+    /// </summary>
+    private static string Cell(string markup, int width, bool alignRight, int left, int right, bool highlight)
+    {
+        var plain = Markup.Remove(markup);
+        var fill = new string(' ', Math.Max(0, width - plain.Length));
+        if (highlight)
+        {
+            var text = alignRight ? fill + plain : plain + fill;
+            return $"[bold white on blue]{Markup.Escape(new string(' ', left) + text + new string(' ', right))}[/]";
+        }
+        var body = alignRight ? fill + markup : markup + fill;
+        return new string(' ', left) + body + new string(' ', right);
     }
 
     /// <summary>

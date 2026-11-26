@@ -51,11 +51,13 @@ public sealed class NewCommand : Command<NewSettings>
 {
     private readonly SessionCatalog _catalog;
     private readonly SessionActions _actions;
+    private readonly SessionLauncher _launcher;
 
-    public NewCommand(SessionCatalog catalog, SessionActions actions)
+    public NewCommand(SessionCatalog catalog, SessionActions actions, SessionLauncher launcher)
     {
         _catalog = catalog;
         _actions = actions;
+        _launcher = launcher;
     }
 
     public override int Execute(CommandContext context, NewSettings s, CancellationToken cancellationToken)
@@ -67,7 +69,9 @@ public sealed class NewCommand : Command<NewSettings>
             From = s.From is null ? null : _catalog.Find(s.From)
         };
         var trust = _actions.TrustWarning(s.Project);
-        var target = _actions.CreateSession(request);
+        var launched = _launcher.Launch(request);
+        var target = launched.Target;
+        if (launched.Warning != null) AnsiConsole.MarkupLine($"[yellow]⚠ {Markup.Escape(launched.Warning)}[/]");
         if (trust != null) AnsiConsole.MarkupLine($"[yellow]⚠ {Markup.Escape(trust)}[/]");
         AnsiConsole.MarkupLine($"[green]✓[/] Session lancée dans la fenêtre tmux [blue]{Markup.Escape(target)}[/].");
         if (!s.Background) _actions.GoToWindow(target);
@@ -88,7 +92,9 @@ public sealed class GoCommand : Command<SessionArgSettings>
 
     public override int Execute(CommandContext context, SessionArgSettings settings, CancellationToken cancellationToken)
     {
-        _actions.Go(_catalog.Find(settings.Session));
+        var session = _catalog.Find(settings.Session);
+        AnsiConsole.MarkupLine($"[grey]Pour revenir : [/][cyan]{Markup.Escape(_actions.ReturnShortcut())}[/]");
+        _actions.Go(session);
         return 0;
     }
 }

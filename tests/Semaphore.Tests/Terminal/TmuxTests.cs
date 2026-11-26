@@ -121,7 +121,7 @@ public class TmuxTests
             ["/usr/local/bin/claude", "--model", "opus", "--", "-x"]);
 
         Assert.Equal("sem:5", target);
-        Assert.Equal(3, _runner.Calls.Count); // has-session, new-window, set-option remain-on-exit
+        Assert.Equal(4, _runner.Calls.Count); // has-session, new-window, remain-on-exit, formats de la barre d'état
         Assert.Equal(["set-option", "-w", "-t", "sem:5", "remain-on-exit", "failed"], _runner.Calls[2].Args);
         Assert.Equal(
             ["new-window", "-d", "-t", "sem:", "-n", "quorum", "-c", "/Users/p/Projects/quorum", "-P", "-F", Format, "--",

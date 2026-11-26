@@ -175,9 +175,56 @@ public sealed class SessionActions
     }
 
     /// <summary>Bascule le terminal sur la session (la rouvre dans tmux au besoin).</summary>
-    public void Go(SessionView session) => _tmux.Go(EnsureWindow(session));
+    public void Go(SessionView session) => SwitchTo(EnsureWindow(session));
 
-    public void GoToWindow(string target) => _tmux.Go(target);
+    public void GoToWindow(string target) => SwitchTo(target);
+
+    /// <summary>
+    /// Renomme les fenêtres de la session sem qui ont un <c>@sem-name</c> et dont le nom ne correspond pas (nom nettoyé,
+    /// éventuellement suivi de « -2 »…). Ne fait que renommer : aucune fenêtre n'est fermée. Renvoie le nombre de renommages.
+    /// </summary>
+    public int SyncWindowNames()
+    {
+        var windows = _tmux.ListPanes()
+            .Where(p => p.Session == _options.TmuxSession)
+            .GroupBy(p => p.WindowIndex).Select(g => g.First())
+            .OrderBy(p => p.WindowIndex).ToList();
+        var taken = new HashSet<string>(windows.Select(w => w.WindowName), StringComparer.OrdinalIgnoreCase);
+        var renamed = 0;
+
+        foreach (var window in windows.Where(w => !string.IsNullOrWhiteSpace(w.SemName)))
+        {
+            var wanted = Slug.WindowName(window.SemName);
+            if (System.Text.RegularExpressions.Regex.IsMatch(window.WindowName, "^" + System.Text.RegularExpressions.Regex.Escape(wanted) + @"(-\d+)?$",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                continue; // déjà le bon nom (ou sa variante dédoublonnée)
+
+            taken.Remove(window.WindowName);
+            var name = Slug.Unique(wanted, taken);
+            _tmux.RenameWindow(window.WindowTarget, name);
+            taken.Add(name);
+            renamed++;
+        }
+        return renamed;
+    }
+
+    /// <summary>Raccourci tmux pour revenir à sem depuis une session, selon d'où sem a été lancé.</summary>
+    public string ReturnShortcut() => ReturnHint.Shortcut(_tmux.InsideTmux, _tmux.CurrentSession(), _options.TmuxSession);
+
+    // Avant chaque bascule vers la session tmux de Sémaphore : rappel du raccourci de retour dans sa barre d'état.
+    private void SwitchTo(string target)
+    {
+        try { SyncWindowNames(); }
+        catch (SemException) { /* cosmétique */ }
+
+        var colon = target.LastIndexOf(':');
+        if (colon > 0 && target[..colon] == _options.TmuxSession)
+        {
+            try { _tmux.ConfigureStatus(_options.TmuxSession, ReturnHint.Text(ReturnShortcut(), _options.TmuxSession)); }
+            catch (SemException) { /* cosmétique : ne bloque jamais la bascule */ }
+        }
+        _tmux.Go(target);
+    }
 
     /// <summary>
     /// Écrit dans la session. Refusé si elle attend une réponse (sauf <paramref name="allowWaiting"/>) ou si le panneau
@@ -312,8 +359,9 @@ public sealed class SessionActions
 
     private string OpenWindow(string slug, string dir, IReadOnlyList<string> command, string? semName, string? attachId = null, string? sessionId = null)
     {
+        // Le nom de la fenêtre est celui de la session (@sem-name) ; à défaut, le slug du dossier.
         var existing = _tmux.ListPanes().Where(p => p.Session == _options.TmuxSession).Select(p => p.WindowName);
-        var name = Slug.Unique(slug, existing);
+        var name = Slug.Unique(string.IsNullOrWhiteSpace(semName) ? slug : Slug.WindowName(semName), existing);
         var target = _tmux.CreateWindow(_options.TmuxSession, name, dir, command);
         // Nom voulu, mémorisé dans la fenêtre : Claude Code peut enregistrer un autre nom (agent par défaut).
         if (!string.IsNullOrWhiteSpace(semName)) _tmux.SetWindowOption(target, "@sem-name", semName.Trim());

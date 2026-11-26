@@ -138,7 +138,7 @@ public class TmuxRevueTests
 
         NewTmux().CreateWindow("sem", "w", "/tmp", ["claude", "--resume", "x"]);
 
-        Assert.Equal(["set-option", "-w", "-t", "sem:2", "remain-on-exit", "on"], _runner.Calls.Last().Args);
+        Assert.Equal(["set-option", "-w", "-t", "sem:2", "remain-on-exit", "on"], _runner.Calls.Last(c => c.Args.Contains("remain-on-exit")).Args);
     }
 
     [Fact]

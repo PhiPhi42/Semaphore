@@ -34,12 +34,18 @@ public sealed class DashboardCommand : Command
     private DateTimeOffset _usageAt = DateTimeOffset.MinValue;
     private string? _selectedId;
     private bool _showAll;   // afficher aussi les sessions vides (touche h)
-    private int _scrollTop;  // premier index visible (défilement qui suit la sélection)
+    private readonly DashboardRenderer _renderer2 = new();
+    private readonly PreferencesStore _prefs;
+    private readonly SessionLauncher _launcher;
+    private DensityMode _density;
+    private string _returnShortcut = "Ctrl+b d";
 
     public DashboardCommand(
         SessionCatalog catalog, SessionActions actions, UsageIndex usage, DetailRenderer renderer,
-        SemOptions options, ClaudePaths paths, TimeProvider time)
+        SemOptions options, ClaudePaths paths, TimeProvider time, PreferencesStore prefs, SessionLauncher launcher)
     {
+        _launcher = launcher;
+        _prefs = prefs;
         _catalog = catalog;
         _actions = actions;
         _usage = usage;
@@ -55,10 +61,13 @@ public sealed class DashboardCommand : Command
         {
             AnsiConsole.MarkupLine("[yellow]Terminal non interactif : affichage statique (voir « sem ls »).[/]");
             AnsiConsole.Profile.Width = 160;
-            AnsiConsole.Write(SessionTable.Build(SessionFilter.Visible(_catalog.Load(), showAll: false), 160, showId: true));
+            AnsiConsole.Write(SessionTable.Build(SessionFilter.Visible(_catalog.Load(), showAll: false), 160, showId: true, style: TableStyle.List));
             return 0;
         }
 
+        _density = _prefs.Load().Density;
+        try { _actions.SyncWindowNames(); } catch (SemException) { /* cosmétique : renommage seulement */ }
+        try { _returnShortcut = _actions.ReturnShortcut(); } catch (SemException) { /* tmux absent : raccourci par défaut */ }
         AnsiConsole.Status().Start("Lecture des sessions…", _ => Reload(force: true));
         // Un échec du premier chargement n'empêche pas d'ouvrir le tableau : l'erreur est affichée.
         Console.CursorVisible = false;
@@ -175,6 +184,13 @@ public sealed class DashboardCommand : Command
             sessions = SessionFilter.Visible(_sessions, _showAll);
             index = sessions.ToList().FindIndex(s => s.Id == _selectedId);
         }
+        if (char.ToLowerInvariant(info.KeyChar) == 'd')
+        {
+            // Force l'autre densité que celle affichée, et la mémorise.
+            lock (_lock) _density = _renderer2.LastRoomy ? DensityMode.Compact : DensityMode.Roomy;
+            _prefs.Save(new UserPreferences(_density));
+            return Key.None;
+        }
         if (char.ToLowerInvariant(info.KeyChar) == 'h' && info.Key != ConsoleKey.Enter)
         {
             lock (_lock)
@@ -214,61 +230,13 @@ public sealed class DashboardCommand : Command
 
     private IRenderable Render()
     {
-        IReadOnlyList<SessionView> all;
-        UsageReport? usageReport;
-        string? selectedId, error;
-        bool showAll;
+        DashboardView view;
         lock (_lock)
         {
-            all = _sessions;
-            usageReport = _usageReport;
-            selectedId = _selectedId;
-            error = _refreshError;
-            showAll = _showAll;
+            view = new DashboardView(_sessions, _usageReport, _selectedId, _refreshError, _catalog.Warning, _showAll, _density,
+                _returnShortcut, _time.GetUtcNow());
         }
-
-        var width = Math.Max(40, Console.WindowWidth);
-        var height = Math.Max(8, Console.WindowHeight);
-        var wide = width >= 126;
-        var sessions = SessionFilter.Visible(all, showAll);
-        var hidden = all.Count - sessions.Count;
-
-        // Pied de page : chaque ligne est tronquée à la largeur du terminal (jamais de retour à la ligne automatique).
-        var footer = new List<IRenderable>();
-        var waiting = sessions.Where(s => s.State == SessionState.WaitingInput).Select(s => s.Name).ToList();
-        if (waiting.Count > 0)
-            footer.Add(new Markup($"[yellow]{Fmt.Safe("◆ " + string.Join(", ", waiting) + " : réponse attendue (s)", width - 1)}[/]"));
-        // Action humaine attendue par la session sélectionnée (state.json du démon : needs).
-        if (sessions.FirstOrDefault(s => s.Id == selectedId) is { State: SessionState.WaitingInput, Needs: { } needs } sel)
-            footer.Add(new Markup($"[yellow]{Fmt.Safe($"▶ {sel.Name} attend : {needs}", width - 1)}[/]"));
-        if (error != null)
-            footer.Add(new Markup($"[yellow]{Fmt.Safe("⚠ Rafraîchissement impossible (dernier état gardé) : " + error, width - 1)}[/]"));
-        if (_catalog.Warning is { } warning)
-            footer.Add(new Markup($"[yellow]{Fmt.Safe("⚠ " + warning, width - 1)}[/]"));
-        var hideHint = showAll ? "h masquer les vides" : hidden > 0 ? $"h vides (+{hidden})" : "h vides";
-        if (wide)
-            footer.Add(new Markup($"[grey]{Fmt.Safe($"↑↓ choisir  ⏎ basculer  n nouvelle  v détail  c /compact  x /clear  a agents  s envoyer  f fermer  {hideHint}  q quitter", width - 1)}[/]"));
-        else
-        {
-            footer.Add(new Markup($"[grey]{Fmt.Safe("↑↓ choisir  ⏎ basculer  n nouvelle  v détail  q quitter", width - 1)}[/]"));
-            footer.Add(new Markup($"[grey]{Fmt.Safe($"c /compact  x /clear  a agents  s envoyer  f fermer  {hideHint}", width - 1)}[/]"));
-        }
-
-        // Lignes disponibles pour les sessions : hauteur - en-tête - titres de colonnes - pied de page - 1 de marge.
-        var rows = Math.Max(1, height - 1 - 1 - footer.Count - 1);
-        var index = sessions.ToList().FindIndex(s => s.Id == selectedId);
-        _scrollTop = SessionTable.ScrollTop(sessions.Count, index, rows, _scrollTop);
-        var page = sessions.Skip(_scrollTop).Take(rows).ToList();
-
-        var usage = usageReport is null
-            ? "[grey]usage : -[/]"
-            : wide ? DetailRenderer.UsageLine(usageReport) + "  [grey](hors cache lu)[/]" : DetailRenderer.UsageLineCompact(usageReport);
-        var position = sessions.Count > rows ? $"  [grey][[{_scrollTop + 1}-{_scrollTop + page.Count}/{sessions.Count}]][/]" : "";
-        var header = new Markup($"[bold]Sémaphore[/] [grey]{_time.GetLocalNow():HH:mm}[/]  {usage}{position}");
-
-        var lines = new List<IRenderable> { header, SessionTable.Build(page, width, selectedId) };
-        lines.AddRange(footer);
-        return new Rows(lines);
+        return _renderer2.Render(view, Console.WindowWidth, Console.WindowHeight);
     }
 
     // ---- actions hors Live -----------------------------------------------------------------------------------------
@@ -386,11 +354,13 @@ public sealed class DashboardCommand : Command
         var message = AnsiConsole.Prompt(new TextPrompt<string>("Message initial (vide = aucun)").AllowEmpty());
         var go = AnsiConsole.Confirm("Basculer sur la nouvelle session ?", defaultValue: true);
 
-        var target = _actions.CreateSession(new NewSessionRequest
+        var launched = _launcher.Launch(new NewSessionRequest
         {
             Project = dir, Name = Nullable(name), Message = Nullable(message), Model = model, Effort = effort,
             Agent = agent, PermissionMode = permission, Worktree = Nullable(worktree)
         });
+        var target = launched.Target;
+        if (launched.Warning != null) AnsiConsole.MarkupLine($"[yellow]⚠ {Markup.Escape(launched.Warning)}[/]");
         AnsiConsole.MarkupLine($"[green]✓[/] Session lancée dans [blue]{Markup.Escape(target)}[/].");
         if (go) _actions.GoToWindow(target);
         else Thread.Sleep(800);

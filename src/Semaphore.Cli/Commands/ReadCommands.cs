@@ -61,7 +61,7 @@ public sealed class LsCommand : Command<LsSettings>
 
         var width = SessionTable.TerminalWidth();
         if (Console.IsOutputRedirected) AnsiConsole.Profile.Width = width; // sortie redirigée : pas de largeur de terminal
-        AnsiConsole.Write(SessionTable.Build(sessions, width, showId: true));
+        AnsiConsole.Write(SessionTable.Build(sessions, width, showId: true, style: width >= SessionTable.RoomyMinWidth ? TableStyle.List : TableStyle.Compact));
         if (all.Count > sessions.Count)
             AnsiConsole.MarkupLine($"[grey]{all.Count - sessions.Count} session(s) vide(s) masquée(s) : --all pour les afficher.[/]");
         if (_catalog.Warning is { } warning) AnsiConsole.MarkupLine($"[yellow]⚠ {Fmt.Safe(warning)}[/]");

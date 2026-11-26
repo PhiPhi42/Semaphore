@@ -41,7 +41,7 @@ Commandes (`<s>` = id court, préfixe de sessionId, nom de fenêtre ou partie du
 
 | Commande | Rôle |
 |---|---|
-| `sem` | tableau de bord interactif : ↑↓ choisir, ⏎ basculer, n nouvelle, v détail, c /compact, x /clear, a agents, s envoyer, f fermer, h sessions vides, q quitter |
+| `sem` | tableau de bord interactif : ↑↓ choisir, ⏎ basculer, n nouvelle, v détail, c /compact, x /clear, a agents, s envoyer, f fermer, h sessions vides, d densité (aérée/compacte, mémorisée), q quitter |
 | `sem ls [--json] [--all]` | liste des sessions (état, contexte, tokens, agents, dernière question) ; `--all` affiche aussi les sessions vides ; le JSON expose `needs`, `detail`, `result` |
 | `sem show <s>` | questions, contexte, tokens par tour, agents |
 | `sem agents <s> [--full]` | sous-agents : type, consigne, outils, tokens, durée, rapport |

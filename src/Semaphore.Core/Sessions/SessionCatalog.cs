@@ -53,6 +53,10 @@ public sealed class SessionCatalog
             .ToList();
     }
 
+    /// <summary>Session vivante (fichier de session présent) affichée dans cette fenêtre tmux, ou null. Résolution légère.</summary>
+    public SessionView? FindReadyInWindow(string windowTarget) =>
+        LoadCore(new Dictionary<string, AgentEntry>()).FirstOrDefault(v => v.Alive && v.TmuxTarget == windowTarget);
+
     private static bool IsSpare(SessionView v, IReadOnlyDictionary<string, AgentEntry> agents, HashSet<string> agentIds) =>
         v.IsBackground && !agents.ContainsKey(v.SessionId) && (v.JobId == null || !agentIds.Contains(v.JobId));
 

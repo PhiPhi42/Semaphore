@@ -1,6 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
+using Semaphore.Cli;
 using Semaphore.Cli.Commands;
 using Semaphore.Cli.Dashboard;
+using Semaphore.Cli.Infrastructure;
 using Semaphore.Cli.Infrastructure;
 using Semaphore.Cli.Rendering;
 using Semaphore.Core;
@@ -29,15 +31,18 @@ services.AddSingleton<SubagentReader>();
 services.AddSingleton<JobStateReader>();
 services.AddSingleton<SessionCatalog>();
 services.AddSingleton<TrustChecker>();
+services.AddSingleton<SessionLauncher>();
 services.AddSingleton<SessionActions>();
 services.AddSingleton(sp => new UsageIndex(sp.GetRequiredService<ClaudePaths>(), sp.GetRequiredService<TimeProvider>(), ClaudePaths.DefaultCacheDir()));
 services.AddSingleton<DetailRenderer>();
+services.AddSingleton(new PreferencesStore(ClaudePaths.DefaultCacheDir()));
 
 var app = new CommandApp<DashboardCommand>(new TypeRegistrar(services));
 app.Configure(config =>
 {
     config.SetApplicationName("sem");
-    config.SetApplicationVersion("0.4.0");
+    config.SetApplicationVersion(AppInfo.Version);
+    config.SetHelpProvider(new SemHelpProvider(config.Settings));
     config.AddCommand<LsCommand>("ls").WithDescription("Liste les sessions Claude Code.");
     config.AddCommand<ShowCommand>("show").WithDescription("Détail d'une session : questions, contexte, tokens par tour, agents.");
     config.AddCommand<AgentsCommand>("agents").WithDescription("Sous-agents d'une session.");

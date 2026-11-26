@@ -39,6 +39,18 @@ public interface ITmux
     /// <summary>Définit une option utilisateur de la fenêtre (<c>@sem-name</c>…).</summary>
     void SetWindowOption(string windowTarget, string option, string value);
 
+    /// <summary>Nom de la session tmux du client courant (null hors tmux).</summary>
+    string? CurrentSession();
+
+    /// <summary>
+    /// Règle la barre d'état de <paramref name="session"/> (options de cette session seulement : jamais <c>-g</c>, jamais ~/.tmux.conf) :
+    /// nom de la session affichée à gauche, rappel du raccourci de retour à droite.
+    /// </summary>
+    void ConfigureStatus(string session, string returnHint);
+
+    /// <summary>Renomme une fenêtre (<c>rename-window</c>) ; ne ferme jamais rien.</summary>
+    void RenameWindow(string windowTarget, string name);
+
     /// <summary>Ferme une fenêtre (<c>kill-window</c>).</summary>
     void KillWindow(string windowTarget);
 
@@ -98,6 +110,61 @@ public sealed class Tmux : ITmux
 
     private static string? NullIfEmpty(string s) => string.IsNullOrWhiteSpace(s) ? null : s;
 
+    public string? CurrentSession()
+    {
+        if (!InsideTmux || !IsAvailable) return null;
+        var result = _runner.Run(Binary, ["display-message", "-p", "#{session_name}"]);
+        return result.Success && result.StdOut.Trim() is { Length: > 0 } name ? name : null;
+    }
+
+    public void ConfigureStatus(string session, string returnHint)
+    {
+        var target = "=" + session; // « = » : correspondance exacte ; une option de session exige « =nom: » (avec les deux-points)
+        var hint = TextSanitizer.StripControl(returnHint).Replace("#", "##"); // « # » est spécial dans les formats tmux
+        // Une seule invocation : « ; » comme argument séparé enchaîne les commandes tmux, sans shell.
+        var args = new List<string>();
+        void Set(string option, string value)
+        {
+            if (args.Count > 0) args.Add(";");
+            args.AddRange(["set-option", "-t", target + ":", option, value]);
+        }
+        Set("status-style", "bg=colour235,fg=colour252");
+        Set("status-left-length", "40");
+        Set("status-left", " #{?#{@sem-name},#{@sem-name},#W} │ ");
+        Set("status-left-style", "bold");
+        Set("status-right-length", "80");
+        Set("status-right", $" {hint} ");
+        Set("status-right-style", "fg=colour180");
+
+        // « window-status-format » est une option de fenêtre : on la règle sur chaque fenêtre de la session (jamais en global).
+        var windows = _runner.Run(Binary, ["list-windows", "-t", target, "-F", "#{session_name}:#{window_index}"]);
+        if (windows.Success)
+            foreach (var window in windows.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                args.Add(";");
+                args.AddRange(WindowFormatArgs("=" + window.Trim()));
+            }
+
+        var result = _runner.Run(Binary, args);
+        if (!result.Success) throw new SemException($"tmux : échec du réglage de la barre d'état ({FirstLine(result.StdErr)}).");
+    }
+
+    private const string WindowLabel = "#I #{?#{@sem-name},#{@sem-name},#W}";
+
+    /// <summary>Format des fenêtres dans la barre : « numéro nom » ; la fenêtre courante en évidence.</summary>
+    private static List<string> WindowFormatArgs(string windowTarget) =>
+    [
+        "set-option", "-w", "-t", windowTarget, "window-status-format", $" {WindowLabel} ",
+        ";",
+        "set-option", "-w", "-t", windowTarget, "window-status-current-format", $"#[fg=colour235,bg=colour180,bold] {WindowLabel} #[default]"
+    ];
+
+    public void RenameWindow(string windowTarget, string name)
+    {
+        var result = _runner.Run(Binary, ["rename-window", "-t", windowTarget, TextSanitizer.StripControl(name)]);
+        if (!result.Success) throw new SemException($"tmux : échec du renommage de la fenêtre ({FirstLine(result.StdErr)}).");
+    }
+
     public void KillWindow(string windowTarget)
     {
         var result = _runner.Run(Binary, ["kill-window", "-t", windowTarget]);
@@ -136,6 +203,7 @@ public sealed class Tmux : ITmux
             throw new SemException($"tmux n'a pas pu créer la fenêtre : {FirstLine(result.StdErr)}");
         var target = result.StdOut.Trim();
         KeepWindowOnFailure(target);
+        _runner.Run(Binary, WindowFormatArgs(target)); // affichage cosmétique : un échec est sans conséquence
         return target;
     }
 

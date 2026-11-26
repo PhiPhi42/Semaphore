@@ -42,6 +42,20 @@ public static class Slug
         return Of(Path.GetFileName(path));
     }
 
+    private const int WindowNameMaxLength = 40;
+
+    /// <summary>
+    /// Nom de fenêtre tmux pour un nom de session : accents conservés, caractères de contrôle retirés, « : » et « . »
+    /// (réservés par les cibles tmux) remplacés par « - », espaces simplifiés.
+    /// </summary>
+    public static string WindowName(string? name)
+    {
+        var cleaned = TextSanitizer.StripControl(name).Replace(':', '-').Replace('.', '-');
+        cleaned = string.Join(' ', cleaned.Split(' ', StringSplitOptions.RemoveEmptyEntries)).Trim();
+        if (cleaned.Length > WindowNameMaxLength) cleaned = cleaned[..WindowNameMaxLength].TrimEnd();
+        return cleaned.Length == 0 ? "session" : cleaned;
+    }
+
     /// <summary>Rend le slug unique parmi les noms existants (<c>nom</c>, <c>nom-2</c>, <c>nom-3</c>…).</summary>
     public static string Unique(string slug, IEnumerable<string> existing)
     {

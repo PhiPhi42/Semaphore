@@ -248,7 +248,7 @@ public class SessionActionsTests : IDisposable
         var created = Assert.Single(_tmux.Created);
         Assert.Equal([Claude, "--resume", "abcdef12-0000-0000-0000-000000000000"], created.Command);
         Assert.Equal(cwd, created.Dir);
-        Assert.Equal("quorum", created.Name);
+        Assert.Equal("demo", created.Name); // la fenêtre porte le nom de la session, plus le slug du dossier
     }
 
     [Fact]
