@@ -179,7 +179,8 @@ public class AttachClientTests
         Assert.Equal("sem:1", result.Target);
         Assert.Equal(["sem:1", "sem:3", "sem:1", "sem:3", "sem:1"], rig.Channels.Select(c => c.Requests[0].Target));
         Assert.All(rig.Channels, c => Assert.True(c.Disposed));
-        Assert.Equal(5, rig.Terminal.Output.Split("\u001b[?1049l").Length - 1); // modes réinitialisés à chaque changement et à la fin
+        Assert.Equal([true, false], rig.Terminal.AlternateScreenChanges); // une seule entrée en écran alternatif, gardée d'une attache à l'autre
+        Assert.Equal(5, rig.Terminal.Output.Split("\u001b[?25h\u001b]0;sem").Length - 1); // modes réinitialisés à chaque changement et à la fin
     }
 
     [Fact]
@@ -262,10 +263,51 @@ public class AttachClientTests
 
         var output = rig.Terminal.Output;
         var reset = output[output.LastIndexOf("\u001b[?1000l", StringComparison.Ordinal)..];
-        foreach (var mode in new[] { "1000", "1002", "1003", "1006", "2004", "1049" })
+        foreach (var mode in new[] { "1000", "1002", "1003", "1006", "2004" })
             Assert.Contains($"\u001b[?{mode}l", reset);
         Assert.Contains("\u001b[?25h", reset); // curseur visible
         Assert.True(output.LastIndexOf("\u001b[?25h", StringComparison.Ordinal) > output.LastIndexOf("\u001b[?25l", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Le_retour_au_tableau_de_bord_garde_l_ecran_alternatif_et_la_sortie_definitive_le_quitte()
+    {
+        var rig = new Rig();
+        var first = rig.Prepare();
+        var run = new RunningAttach(rig.Client(), "sem:1");
+        WaitForRequests(first, 3);
+        rig.Terminal.Type("\u00020");
+        Assert.Equal(AttachExit.Dashboard, run.Result.Exit);
+
+        Assert.Equal([true], rig.Terminal.AlternateScreenChanges); // le tableau de bord s'affiche en écran alternatif : pas de retour au shell
+        Assert.DoesNotContain("\u001b[?1049l", rig.Terminal.Output);
+
+        var second = rig.Prepare();
+        var again = new RunningAttach(rig.Client(), "sem:1");
+        WaitForRequests(second, 3);
+        rig.Terminal.Type("\u0002d");
+        Assert.Equal(AttachExit.Detached, again.Result.Exit);
+        Assert.Equal([true, false], rig.Terminal.AlternateScreenChanges);
+    }
+
+    [Fact]
+    public void Un_programme_qui_quitte_l_ecran_alternatif_est_suivi_d_un_retour_et_un_echec_d_attache_rend_l_ecran_du_shell()
+    {
+        var rig = new Rig();
+        var channel = rig.Prepare();
+        var run = new RunningAttach(rig.Client(), "sem:1");
+        WaitForRequests(channel, 3);
+        channel.Output("\u001b[?1049l");
+        TextCollector.Eventually(() => rig.Terminal.Output.Contains("\u001b[?1049l", StringComparison.Ordinal), "sortie du programme à l'écran");
+        rig.Terminal.Type("\u0002d");
+        _ = run.Result;
+        Assert.Contains("\u001b[?1049l", rig.Terminal.Output); // celui du programme
+        Assert.Contains("\u001b]0;sem\u0007\u001b[?1049h", rig.Terminal.Output); // rétabli par sem après la réinitialisation
+
+        var refused = new Rig();
+        refused.Prepare().AttachResponse = new HostResponse { Ok = false, Error = "non" };
+        Assert.Throws<SemException>(() => refused.Client().Run("sem:1"));
+        Assert.Equal([true, false], refused.Terminal.AlternateScreenChanges);
     }
 
     [Fact]

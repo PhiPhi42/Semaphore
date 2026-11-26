@@ -254,6 +254,12 @@ public sealed class SessionActions
     /// </summary>
     public AttachResult? TakeAttachResult() => (_backend as IAttachingBackend)?.TakeLastAttach();
 
+    /// <summary>À l'entrée dans le tableau de bord : écran alternatif (backend natif), pour que le shell retrouve son écran à la sortie.</summary>
+    public void EnterAlternateScreen() => (_backend as IAttachingBackend)?.EnterAlternateScreen();
+
+    /// <summary>À la sortie définitive de sem : rend son écran au shell (backend natif : écran alternatif utilisé pendant les attaches).</summary>
+    public void LeaveAlternateScreen() => (_backend as IAttachingBackend)?.LeaveAlternateScreen();
+
     /// <summary>
     /// Noms de fenêtres et barre d'état (raccourci de retour) de la session tmux de Sémaphore. Purement cosmétique :
     /// n'échoue jamais (session absente, tmux indisponible…).

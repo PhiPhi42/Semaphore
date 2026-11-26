@@ -16,6 +16,19 @@ public sealed class ConsoleAttachTerminal : IAttachTerminal
 {
     private readonly Stream _output = Console.OpenStandardOutput();
 
+    private bool _alternateScreen;
+
+    public bool AlternateScreen
+    {
+        get => _alternateScreen;
+        set
+        {
+            if (value == _alternateScreen) return;
+            _alternateScreen = value;
+            Write(System.Text.Encoding.UTF8.GetBytes(value ? "\u001b[?1049h" : "\u001b[?1049l"));
+        }
+    }
+
     public IDisposable EnterRawMode() => OperatingSystem.IsWindows() ? WindowsConsole.EnterRaw() : UnixTerminal.EnterRaw();
 
     public int Read(byte[] buffer, CancellationToken cancellation) =>

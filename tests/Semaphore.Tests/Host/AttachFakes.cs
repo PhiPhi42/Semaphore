@@ -16,6 +16,21 @@ internal sealed class FakeTerminal : IAttachTerminal
     private Action? _onResize;
 
     internal (int Cols, int Rows) CurrentSize { get; set; } = (100, 30);
+    /// <summary>Historique des changements d'écran alternatif (true = entrée, false = sortie).</summary>
+    internal List<bool> AlternateScreenChanges { get; } = [];
+
+    public bool AlternateScreen
+    {
+        get => _alternate;
+        set
+        {
+            if (value == _alternate) return;
+            _alternate = value;
+            AlternateScreenChanges.Add(value);
+        }
+    }
+
+    private bool _alternate;
     internal bool RawEntered { get; private set; }
     internal bool RawRestored { get; private set; }
 

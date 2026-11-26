@@ -123,6 +123,7 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         _density = _prefs.Load().Density;
         _actions.RefreshTmuxChrome(); // noms de fenêtres + barre d'état dès le lancement
         _returnShortcut = _actions.ReturnShortcut();
+        _actions.EnterAlternateScreen(); // backend natif : le shell retrouvera son écran à la sortie de sem
         AnsiConsole.Status().Start("Lecture des sessions…", _ => Reload(force: true));
         // Un échec du premier chargement n'empêche pas d'ouvrir le tableau : l'erreur est affichée.
         Console.CursorVisible = false;
@@ -142,6 +143,7 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         {
             Console.CursorVisible = true;
             _usage.Flush();
+            _actions.LeaveAlternateScreen(); // sortie définitive : le shell retrouve son écran (backend natif)
         }
         return 0;
     }

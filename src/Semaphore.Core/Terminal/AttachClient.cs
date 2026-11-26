@@ -18,6 +18,12 @@ public interface IAttachTerminal
 
     /// <summary>Appelle <paramref name="changed"/> quand la taille du terminal change (SIGWINCH, sondage sous Windows). Libérer arrête la surveillance.</summary>
     IDisposable WatchResize(Action changed);
+
+    /// <summary>
+    /// Écran alternatif de sem (<c>ESC[?1049h</c>/<c>l</c>) : tant qu'il est actif, le shell retrouvera son écran à la sortie de sem. L'état est celui du
+    /// terminal, pas d'une attache : il dure d'une attache à l'autre et jusqu'à la sortie définitive. Écrire la valeur déjà en vigueur ne fait rien.
+    /// </summary>
+    bool AlternateScreen { get; set; }
 }
 
 public enum AttachExit
@@ -56,9 +62,12 @@ public sealed record AttachResult(AttachExit Exit, string Target, string? Messag
 /// </summary>
 public sealed class AttachClient
 {
-    /// <summary>Souris (1000, 1002, 1003, 1006), collage entre crochets (2004), écran alternatif (1049), curseur visible, puis titre « sem ».</summary>
+    /// <summary>Souris (1000, 1002, 1003, 1006), collage entre crochets (2004), curseur visible, puis titre « sem ». Pas de 1049 ici : quitter l'écran alternatif
+    /// est l'affaire de <see cref="Run"/>, à la sortie définitive seulement (voir <see cref="AfterReset"/>).</summary>
     internal const string ResetModes =
-        "\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?2004l\u001b[?1049l\u001b[?25h\u001b]0;sem\u0007";
+        "\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?2004l\u001b[?25h\u001b]0;sem\u0007";
+
+    internal const string AfterReset = "\u001b[?1049h";
 
     private static readonly TimeSpan RedrawPause = TimeSpan.FromMilliseconds(40);
     private static readonly TimeSpan InputStopTimeout = TimeSpan.FromSeconds(2);
@@ -81,11 +90,23 @@ public sealed class AttachClient
     public AttachResult Run(string target)
     {
         using var raw = _terminal.EnterRawMode();
-        while (true)
+        var enteredHere = !_terminal.AlternateScreen;
+        _terminal.AlternateScreen = true; // le shell retrouvera son écran à la sortie ; on y reste d'une attache à l'autre (n/p, tableau de bord)
+        var result = default(AttachResult);
+        try
         {
-            var step = RunOnce(target);
-            if (step.Next is null) return step.Result!;
-            target = step.Next;
+            while (true)
+            {
+                var step = RunOnce(target);
+                if (step.Next is null) return result = step.Result!;
+                target = step.Next;
+            }
+        }
+        finally
+        {
+            // Sortie définitive de sem (Ctrl+b d), ou échec de l'attache qui nous a fait entrer : écran du shell. Sinon (retour au tableau de bord,
+            // fin de session) on reste en écran alternatif : le tableau de bord s'y affiche et c'est lui qui le quittera.
+            if (result is { QuitRequested: true } || (result is null && enteredHere)) _terminal.AlternateScreen = false;
         }
     }
 
@@ -110,6 +131,7 @@ public sealed class AttachClient
         finally
         {
             Write(ResetModes);
+            if (_terminal.AlternateScreen) Write(AfterReset); // un programme a pu quitter l'écran alternatif : on y revient
         }
     }
 

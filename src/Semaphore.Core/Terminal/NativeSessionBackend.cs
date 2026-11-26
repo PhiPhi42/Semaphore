@@ -7,6 +7,12 @@ public interface IAttachingBackend
 {
     /// <summary>Issue de la dernière attache (une seule lecture), ou null s'il n'y en a pas eu.</summary>
     AttachResult? TakeLastAttach();
+
+    /// <summary>Entrée dans sem (tableau de bord) : écran alternatif, pour que le shell retrouve son écran à la sortie.</summary>
+    void EnterAlternateScreen();
+
+    /// <summary>Sortie définitive de sem : quitte l'écran alternatif (le shell retrouve son écran). Sans effet s'il n'est pas actif.</summary>
+    void LeaveAlternateScreen();
 }
 
 /// <summary>
@@ -100,6 +106,16 @@ public sealed class NativeSessionBackend : ISessionBackend, IAttachingBackend
 
     /// <summary>Quitter sem : les sessions continuent dans l'hôte. Sans attache en cours, simple demande de sortie.</summary>
     public void Detach() => _lastAttach = new AttachResult(AttachExit.Detached, "");
+
+    public void EnterAlternateScreen()
+    {
+        if (_terminal is not null) _terminal.AlternateScreen = true;
+    }
+
+    public void LeaveAlternateScreen()
+    {
+        if (_terminal is not null) _terminal.AlternateScreen = false;
+    }
 
     public AttachResult? TakeLastAttach()
     {
