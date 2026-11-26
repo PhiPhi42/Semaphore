@@ -76,7 +76,7 @@ public sealed class NewCommand : Command<NewSettings>
         var target = launched.Target;
         if (launched.Warning != null) AnsiConsole.MarkupLine($"[yellow]⚠ {Markup.Escape(launched.Warning)}[/]");
         if (trust != null) AnsiConsole.MarkupLine($"[yellow]⚠ {Markup.Escape(trust)}[/]");
-        AnsiConsole.MarkupLine($"[green]✓[/] Session lancée dans la fenêtre tmux [blue]{Markup.Escape(target)}[/].");
+        AnsiConsole.MarkupLine($"[green]✓[/] Session lancée ([blue]{Markup.Escape(target)}[/]).");
         if (s.Background) return 0;
         _actions.GoToWindow(target);
         return AttachFlow.Continue(_actions, _dashboard, cancellationToken);
