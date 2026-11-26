@@ -421,7 +421,8 @@ public class RateLimitStoreTests : IDisposable
         using var doc = System.Text.Json.JsonDocument.Parse("{" + block + "}");
         var status = doc.RootElement.GetProperty("statusLine");
         Assert.Equal("command", status.GetProperty("type").GetString());
-        Assert.Equal("\"/usr/local/bin/sem\" statusline", status.GetProperty("command").GetString());
+        // Sous Windows (plateforme par défaut d'InstallBlock), un chemin sans caractère spécial reste nu : PowerShell n'exécute pas une chaîne entre guillemets.
+        Assert.Equal(OperatingSystem.IsWindows() ? "/usr/local/bin/sem statusline" : "\"/usr/local/bin/sem\" statusline", status.GetProperty("command").GetString());
         Assert.True(status.GetProperty("refreshInterval").GetInt32() > 0);
         Assert.Contains("C:\\\\tools\\\\sem", StatusLine.InstallBlock("C:\\tools\\sem", windows: false)); // échappement JSON
     }

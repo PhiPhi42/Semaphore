@@ -10,6 +10,12 @@ using Microsoft.Win32.SafeHandles;
 //   exit <N>    -> se termine avec le code N
 //   autre       -> « GOT:<ligne> »
 // Au démarrage : « READY pid=<pid> args=<arguments séparés par | > ». Sorties en octets bruts, sans dépendre de l'état du terminal de .NET.
+// Windows : les octets écrits sur la console sont lus selon sa page de code (OEM 437 par défaut) ; on les écrit en UTF-8, donc on la règle.
+if (OperatingSystem.IsWindows())
+{
+    Console.OutputEncoding = Encoding.UTF8;
+    Console.InputEncoding = Encoding.UTF8;
+}
 var stdout = Console.OpenStandardOutput();
 
 void Say(string text)
