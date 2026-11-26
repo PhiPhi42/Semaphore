@@ -5,7 +5,9 @@ namespace Semaphore.Core.Usage;
 
 public sealed record UsageWindow(string Label, TokenCounts Total, IReadOnlyDictionary<string, TokenCounts> ByModel);
 
-public sealed record UsageReport(DateTimeOffset At, UsageWindow Last5Hours, UsageWindow Today, UsageWindow Last7Days);
+/// <param name="AgentsLast7Days">Tokens consommés par les sous-agents sur 7 jours, par type d'agent (« inconnu » si le type n'est pas connu).</param>
+public sealed record UsageReport(DateTimeOffset At, UsageWindow Last5Hours, UsageWindow Today, UsageWindow Last7Days,
+    IReadOnlyDictionary<string, TokenCounts>? AgentsLast7Days = null);
 
 /// <summary>
 /// Usage global : somme des tokens de toutes les transcriptions (sessions et sous-agents) sur 5 h, le jour et 7 jours.
@@ -14,7 +16,7 @@ public sealed record UsageReport(DateTimeOffset At, UsageWindow Last5Hours, Usag
 /// </summary>
 public sealed class UsageIndex
 {
-    private const int Version = 1;
+    private const int Version = 2;
     private const int RecentIdsKept = 16;
     private static readonly TimeSpan SaveEvery = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan Horizon = TimeSpan.FromDays(7) + TimeSpan.FromHours(1);
@@ -43,6 +45,8 @@ public sealed class UsageIndex
         public long MtimeTicks;
         public List<string> RecentIds = new();
         public Dictionary<(long Minute, string Model), TokenCounts> Buckets = new();
+        public bool Sub;      // fichier de sous-agent (<session>/subagents/agent-*.jsonl)
+        public string? Agent; // type d'agent (fichier meta à côté), si connu
     }
 
     public UsageReport Compute()
@@ -58,7 +62,42 @@ public sealed class UsageIndex
             localNow,
             Sum("5 h", now - TimeSpan.FromHours(5), now),
             Sum("Aujourd'hui", midnight, now),
-            Sum("7 jours", now - TimeSpan.FromDays(7), now));
+            Sum("7 jours", now - TimeSpan.FromDays(7), now),
+            SumAgents(now - TimeSpan.FromDays(7), now));
+    }
+
+    private IReadOnlyDictionary<string, TokenCounts> SumAgents(DateTimeOffset from, DateTimeOffset to)
+    {
+        var fromMinute = from.ToUnixTimeSeconds() / 60;
+        var toMinute = to.ToUnixTimeSeconds() / 60;
+        var byAgent = new Dictionary<string, TokenCounts>(StringComparer.Ordinal);
+        foreach (var file in _files.Values.Where(f => f.Sub))
+        {
+            var type = string.IsNullOrWhiteSpace(file.Agent) ? "inconnu" : file.Agent;
+            foreach (var ((minute, _), tokens) in file.Buckets)
+                if (minute >= fromMinute && minute <= toMinute)
+                    byAgent[type] = byAgent.GetValueOrDefault(type) + tokens;
+        }
+        return byAgent.OrderByDescending(p => p.Value.Fresh).ToDictionary(p => p.Key, p => p.Value);
+    }
+
+    private static bool IsSubagentFile(string path) =>
+        Path.GetFileName(path).StartsWith("agent-", StringComparison.Ordinal)
+        && Path.GetFileName(Path.GetDirectoryName(path)) == "subagents";
+
+    private static string? ReadAgentType(string transcriptPath)
+    {
+        try
+        {
+            var meta = Path.ChangeExtension(transcriptPath, ".meta.json");
+            if (!File.Exists(meta)) return null;
+            using var doc = JsonDocument.Parse(File.ReadAllBytes(meta));
+            return TranscriptParser.GetString(doc.RootElement, "agentType");
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Écrit l'index sur disque s'il a changé (à appeler en quittant ; sinon la sauvegarde a lieu au plus toutes les 3 minutes).</summary>
@@ -102,7 +141,12 @@ public sealed class UsageIndex
                 if (!info.Exists || info.LastWriteTimeUtc < cutoff.UtcDateTime) continue;
                 seen.Add(path);
 
-                if (!_files.TryGetValue(path, out var usage)) _files[path] = usage = new FileUsage();
+                if (!_files.TryGetValue(path, out var usage)) _files[path] = usage = new FileUsage { Sub = IsSubagentFile(path) };
+                if (usage.Sub && string.IsNullOrEmpty(usage.Agent) && ReadAgentType(path) is { Length: > 0 } agentType)
+                {
+                    usage.Agent = agentType; // le fichier meta peut arriver après le premier passage
+                    changed = true;
+                }
                 if (usage.Size == info.Length && usage.MtimeTicks == info.LastWriteTimeUtc.Ticks) continue;
 
                 if (info.Length < usage.Offset) // réécrit : on repart de zéro
@@ -181,7 +225,7 @@ public sealed class UsageIndex
 
     private sealed record BucketDto(long M, string Model, long I, long O, long R, long C);
 
-    private sealed record FileDto(string Path, long Offset, long Size, long Mtime, List<string> Ids, List<BucketDto> Buckets);
+    private sealed record FileDto(string Path, long Offset, long Size, long Mtime, List<string> Ids, List<BucketDto> Buckets, bool Sub = false, string? Agent = null);
 
     private sealed record IndexDto(int Version, List<FileDto> Files);
 
@@ -196,7 +240,7 @@ public sealed class UsageIndex
             if (dto is null || dto.Version != Version) return;
             foreach (var f in dto.Files ?? [])
             {
-                var usage = new FileUsage { Offset = f.Offset, Size = f.Size, MtimeTicks = f.Mtime, RecentIds = f.Ids ?? new List<string>() };
+                var usage = new FileUsage { Offset = f.Offset, Size = f.Size, MtimeTicks = f.Mtime, RecentIds = f.Ids ?? new List<string>(), Sub = f.Sub, Agent = f.Agent };
                 foreach (var b in f.Buckets ?? []) usage.Buckets[(b.M, b.Model)] = new TokenCounts(b.I, b.O, b.R, b.C);
                 _files[f.Path] = usage;
             }
@@ -215,7 +259,8 @@ public sealed class UsageIndex
             Directory.CreateDirectory(Path.GetDirectoryName(_cacheFile)!);
             var dto = new IndexDto(Version, _files.Select(p => new FileDto(
                 p.Key, p.Value.Offset, p.Value.Size, p.Value.MtimeTicks, p.Value.RecentIds,
-                p.Value.Buckets.Select(b => new BucketDto(b.Key.Minute, b.Key.Model, b.Value.Input, b.Value.Output, b.Value.CacheRead, b.Value.CacheCreation)).ToList())).ToList());
+                p.Value.Buckets.Select(b => new BucketDto(b.Key.Minute, b.Key.Model, b.Value.Input, b.Value.Output, b.Value.CacheRead, b.Value.CacheCreation)).ToList(),
+                p.Value.Sub, p.Value.Agent)).ToList());
             var tmp = _cacheFile + ".tmp";
             File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(dto));
             File.Move(tmp, _cacheFile, overwrite: true);

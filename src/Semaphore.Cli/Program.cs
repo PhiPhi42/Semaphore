@@ -13,6 +13,10 @@ using Semaphore.Core.Usage;
 using Spectre.Console;
 using Spectre.Console.Cli;
 
+// « sem statusline » est appelé très souvent par Claude Code : chemin rapide, sans construire l'application (hors --install / aide).
+if (args.Length > 0 && args[0] == "statusline" && !args.Skip(1).Any(a => a is "--install" or "-h" or "--help"))
+    return StatusLine.Run(Console.OpenStandardInput(), Console.Out, new RateLimitStore(ClaudePaths.DefaultCacheDir()), DateTimeOffset.UtcNow);
+
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
 var services = new ServiceCollection();
@@ -32,6 +36,7 @@ services.AddSingleton<SessionCatalog>();
 services.AddSingleton<TrustChecker>();
 services.AddSingleton<SessionLauncher>();
 services.AddSingleton(new WindowLock(ClaudePaths.DefaultCacheDir()));
+services.AddSingleton(new RateLimitStore(ClaudePaths.DefaultCacheDir()));
 services.AddSingleton(sp => new ControlPost(sp.GetRequiredService<ITmux>(), sp.GetRequiredService<SemOptions>(), DashboardCommandLine.Build()));
 services.AddSingleton<SessionActions>();
 services.AddSingleton(sp => new UsageIndex(sp.GetRequiredService<ClaudePaths>(), sp.GetRequiredService<TimeProvider>(), ClaudePaths.DefaultCacheDir()));
@@ -45,6 +50,7 @@ app.Configure(config =>
     config.SetApplicationVersion(AppInfo.Version);
     config.SetHelpProvider(new SemHelpProvider(config.Settings));
     config.AddCommand<DashboardCommand>("dashboard").IsHidden().WithDescription("Tableau de bord (usage interne : fenêtre 0 de tmux).");
+    config.AddCommand<StatusLineCommand>("statusline").WithDescription("Ligne d'état de Claude Code : enregistre les limites du forfait (--install : bloc à ajouter à settings.json).");
     config.AddCommand<LsCommand>("ls").WithDescription("Liste les sessions Claude Code.");
     config.AddCommand<ShowCommand>("show").WithDescription("Détail d'une session : questions, contexte, tokens par tour, agents.");
     config.AddCommand<AgentsCommand>("agents").WithDescription("Sous-agents d'une session.");

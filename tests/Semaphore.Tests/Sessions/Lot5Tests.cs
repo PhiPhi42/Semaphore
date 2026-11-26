@@ -144,9 +144,8 @@ public class TmuxStatusTests
         Assert.DoesNotContain("-g", args);
         Assert.Equal(
             ["set-option", "-t", "=sem:", "status-style", "bg=colour235,fg=colour252", ";",
-             "set-option", "-t", "=sem:", "status-left-length", "40", ";",
-             "set-option", "-t", "=sem:", "status-left", " #{?#{@sem-name},#{@sem-name},#W} │ ", ";",
-             "set-option", "-t", "=sem:", "status-left-style", "bold", ";",
+             "set-option", "-t", "=sem:", "status-left-length", "0", ";",
+             "set-option", "-t", "=sem:", "status-left", "", ";",
              "set-option", "-t", "=sem:", "status-right-length", "80", ";",
              "set-option", "-t", "=sem:", "status-right", " Ctrl+b d → retour à sem ", ";",
              "set-option", "-t", "=sem:", "status-right-style", "fg=colour180", ";",

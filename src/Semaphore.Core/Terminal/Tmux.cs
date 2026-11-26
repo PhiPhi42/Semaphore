@@ -145,9 +145,9 @@ public sealed class Tmux : ITmux
             args.AddRange(["set-option", "-t", target + ":", option, value]);
         }
         Set("status-style", "bg=colour235,fg=colour252");
-        Set("status-left-length", "40");
-        Set("status-left", " #{?#{@sem-name},#{@sem-name},#W} │ ");
-        Set("status-left-style", "bold");
+        // Pas de nom à gauche : la fenêtre courante est déjà mise en évidence dans la liste des fenêtres.
+        Set("status-left-length", "0");
+        Set("status-left", "");
         Set("status-right-length", "80");
         Set("status-right", $" {hint} ");
         Set("status-right-style", "fg=colour180");

@@ -50,13 +50,18 @@ public sealed class DashboardCommand : Command<DashboardSettings>
     private readonly PreferencesStore _prefs;
     private readonly SessionLauncher _launcher;
     private readonly ControlPost _control;
+    private readonly RateLimitStore _rates;
+    private readonly InputAssembler _input;
+    private RateLimitSnapshot? _plan;
     private DensityMode _density;
     private string _returnShortcut = "Ctrl+b d";
 
     public DashboardCommand(
         SessionCatalog catalog, SessionActions actions, UsageIndex usage, DetailRenderer renderer,
-        SemOptions options, ClaudePaths paths, TimeProvider time, PreferencesStore prefs, SessionLauncher launcher, ControlPost control)
+        SemOptions options, ClaudePaths paths, TimeProvider time, PreferencesStore prefs, SessionLauncher launcher, ControlPost control, RateLimitStore rates)
     {
+        _rates = rates;
+        _input = new InputAssembler(() => Console.KeyAvailable, () => Console.ReadKey(intercept: true));
         _control = control;
         _launcher = launcher;
         _prefs = prefs;
@@ -94,6 +99,7 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         }
 
         _inner = settings.Inner;
+        Console.CancelKeyPress += (_, _) => { Console.Out.Write(MouseDecoder.Disable); Console.CursorVisible = true; };
         _density = _prefs.Load().Density;
         _actions.RefreshTmuxChrome(); // noms de fenêtres + barre d'état dès le lancement
         _returnShortcut = _actions.ReturnShortcut();
@@ -130,6 +136,8 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         var refresher = Task.Run(() => RefreshLoop(stop.Token), CancellationToken.None);
         try
         {
+            // Suivi souris (clics, molette) pendant l'affichage seulement : désactivé pendant les invites et à la sortie.
+            Console.Out.Write(MouseDecoder.Enable);
             AnsiConsole.Live(Render()).AutoClear(false).Cropping(VerticalOverflowCropping.Bottom).Start(live =>
             {
                 var shownVersion = Volatile.Read(ref _version);
@@ -138,7 +146,9 @@ public sealed class DashboardCommand : Command<DashboardSettings>
                     var redraw = false;
                     if (Console.KeyAvailable)
                     {
-                        result = OnKey(Console.ReadKey(intercept: true));
+                        var input = _input.Read();
+                        if (input is { Key: { } key }) result = OnKey(key);
+                        else if (input is { Mouse: { } mouse }) result = OnMouse(mouse);
                         redraw = true;
                     }
                     else if (shownVersion != Volatile.Read(ref _version))
@@ -159,10 +169,43 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         }
         finally
         {
+            Console.Out.Write(MouseDecoder.Disable);
             stop.Cancel();
             try { refresher.Wait(); } catch (AggregateException) { }
         }
         return result;
+    }
+
+    /// <summary>Clic : sélectionne la session de la ligne, l'ouvre si elle est déjà sélectionnée ; molette : change de session.</summary>
+    private Key OnMouse(MouseEvent mouse)
+    {
+        switch (mouse.Kind)
+        {
+            case MouseKind.Press:
+                string? selected;
+                lock (_lock) selected = _selectedId;
+                var clicked = _renderer2.SessionAtLine(mouse.Y);
+                switch (MouseClick.Decide(clicked, selected))
+                {
+                    case MouseClick.Outcome.Select:
+                        lock (_lock) _selectedId = clicked;
+                        return Key.None;
+                    case MouseClick.Outcome.Open:
+                        return Key.Go;
+                }
+                return Key.None;
+
+            case MouseKind.WheelUp or MouseKind.WheelDown:
+                lock (_lock)
+                {
+                    var visible = SessionFilter.Visible(_sessions, _showAll);
+                    var index = visible.ToList().FindIndex(x => x.Id == _selectedId);
+                    var next = Math.Clamp(index + (mouse.Kind == MouseKind.WheelDown ? 1 : -1), 0, Math.Max(0, visible.Count - 1));
+                    if (visible.Count > 0) _selectedId = visible[next].Id;
+                }
+                return Key.None;
+        }
+        return Key.None;
     }
 
     private void RefreshLoop(CancellationToken token)
@@ -190,8 +233,10 @@ public sealed class DashboardCommand : Command<DashboardSettings>
                 _usageAt = now;
             }
 
+            var plan = _rates.Load(); // limites du forfait reçues de la ligne d'état de Claude Code (fichier ; mis en cache)
             lock (_lock)
             {
+                _plan = plan;
                 _sessions = sessions;
                 if (report != null) _usageReport = report;
                 var visible = SessionFilter.Visible(sessions, _showAll);
@@ -267,7 +312,7 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         lock (_lock)
         {
             view = new DashboardView(_sessions, _usageReport, _selectedId, _refreshError, _catalog.Warning, _showAll, _density,
-                _returnShortcut, _time.GetUtcNow(), _inner);
+                _returnShortcut, _time.GetUtcNow(), _inner, _plan);
         }
         return _renderer2.Render(view, Console.WindowWidth, Console.WindowHeight);
     }

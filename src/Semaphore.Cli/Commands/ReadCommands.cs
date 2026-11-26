@@ -122,14 +122,21 @@ public sealed class AgentsCommand : Command<AgentsSettings>
 public sealed class UsageCommand : Command
 {
     private readonly UsageIndex _usage;
+    private readonly RateLimitStore _rates;
 
-    public UsageCommand(UsageIndex usage) => _usage = usage;
+    public UsageCommand(UsageIndex usage, RateLimitStore rates)
+    {
+        _usage = usage;
+        _rates = rates;
+    }
 
     public override int Execute(CommandContext context, CancellationToken cancellationToken)
     {
         var report = AnsiConsole.Status().Start("Lecture des transcriptions…", _ => _usage.Compute());
         _usage.Flush();
         AnsiConsole.Write(DetailRenderer.Usage(report));
+        // Forfait (heure de réinitialisation comprise), modèles et agents les plus utilisés sur 7 jours.
+        AnsiConsole.Write(StatsPanel.Sections(StatsPanel.Build(report, _rates.Load(), DateTimeOffset.UtcNow, barWidth: 10, nameWidth: 22)));
         return 0;
     }
 }

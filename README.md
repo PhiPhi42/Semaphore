@@ -53,6 +53,10 @@ La souris est activée pour la seule session `sem` : clic sur une fenêtre dans 
 
 Une fenêtre déjà en position 0 est déplacée, jamais fermée ; les nouvelles sessions ne prennent jamais l'index 0.
 
+Tableau de bord : clic sur une ligne pour sélectionner une session, clic sur la ligne déjà sélectionnée (ou double-clic) pour l'ouvrir, molette pour changer de session. À droite du tableau (en dessous sous 130 colonnes, masqué en compact sous 100) : usage du forfait (5 h et 7 jours, avec heure de réinitialisation et temps restant), modèles et agents les plus utilisés sur 7 jours (`sem usage` affiche les mêmes blocs).
+
+Usage du forfait : Claude Code ne l'expose que via le script de ligne d'état. `sem statusline --install` affiche le bloc `statusLine` à ajouter à `~/.claude/settings.json` (sem ne modifie jamais ce fichier) ; `sem statusline` enregistre alors les limites dans `~/.cache/semaphore/ratelimits.json`. Sans cela, le panneau indique « non disponible ».
+
 Commandes (`<s>` = id court, préfixe de sessionId, nom de fenêtre ou partie du nom) :
 
 | Commande | Rôle |
@@ -61,7 +65,8 @@ Commandes (`<s>` = id court, préfixe de sessionId, nom de fenêtre ou partie du
 | `sem ls [--json] [--all]` | liste des sessions (état, contexte, tokens, agents, dernière question) ; `--all` affiche aussi les sessions vides ; le JSON expose `needs`, `detail`, `result` |
 | `sem show <s>` | questions, contexte, tokens par tour, agents |
 | `sem agents <s> [--full]` | sous-agents : type, consigne, outils, tokens, durée, rapport |
-| `sem usage` | tokens sur 5 h / aujourd'hui / 7 jours par modèle (valeurs absolues, pas d'API de quota) |
+| `sem usage` | tokens sur 5 h / aujourd'hui / 7 jours par modèle, puis forfait, modèles et agents les plus utilisés |
+| `sem statusline [--install]` | ligne d'état de Claude Code : enregistre les limites du forfait ; `--install` affiche le bloc à ajouter à `settings.json` |
 | `sem new <projet\|chemin> [-n] [-m] [--model] [--effort] [--agent] [--permission-mode] [--worktree] [--from <s>] [--bg]` | nouvelle session dans une fenêtre tmux |
 | `sem close <s> [--yes]` | ferme une session après confirmation : bg = `claude stop` (conversation conservée) puis fermeture des fenêtres d'attache ; dans tmux = `/exit` puis suppression de la fenêtre morte ; hors tmux = refus (jamais de signal) |
 | `sem go <s>` | sélectionne la fenêtre de la session (`select-window`/`switch-client` dans tmux, sinon `attach`) ; rouvre une session hors tmux (`claude attach` / `claude --resume`) |

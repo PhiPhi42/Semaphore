@@ -18,7 +18,8 @@ public sealed record DashboardView(
     DensityMode Density,
     string ReturnShortcut,
     DateTimeOffset Now,
-    bool Inner = false);
+    bool Inner = false,
+    RateLimitSnapshot? Plan = null);
 
 /// <summary>
 /// Rendu du tableau de bord, en deux densités : aérée (sections, bordures, marges, ligne sélectionnée surlignée) quand la taille du
@@ -33,10 +34,30 @@ public sealed class DashboardRenderer
     /// <summary>Le dernier rendu était aéré (sert à la touche « d » qui force l'autre mode).</summary>
     public bool LastRoomy { get; private set; }
 
+    private const int PanelGap = 2;
+
+    private enum PanelMode { None, Side, Below }
+
+    private sealed record PanelPlan(PanelMode Mode, IRenderable? Renderable, int Lines, int TableWidth);
+
+    private readonly List<(int Line, string Id)> _hits = new();
+
+    /// <summary>Lignes d'écran (à partir de 1) des sessions affichées au dernier rendu : sert à relier un clic à une session.</summary>
+    public IReadOnlyList<(int Line, string Id)> HitMap => _hits;
+
+    /// <summary>Session affichée à la ligne d'écran <paramref name="y"/> lors du dernier rendu, ou null.</summary>
+    public string? SessionAtLine(int y)
+    {
+        foreach (var (line, id) in _hits)
+            if (line == y) return id;
+        return null;
+    }
+
     public IRenderable Render(DashboardView v, int width, int height)
     {
         width = Math.Max(40, width);
         height = Math.Max(8, height);
+        _hits.Clear();
         var sessions = SessionFilter.Visible(v.All, v.ShowAll);
         var selected = sessions.FirstOrDefault(s => s.Id == v.SelectedId);
 
@@ -48,31 +69,63 @@ public sealed class DashboardRenderer
             : RenderCompact(v, sessions, selected, status, width, height);
     }
 
+    /// <summary>
+    /// Panneau de statistiques : à droite du tableau à partir de 130 colonnes (en aéré, seulement si le tableau garde 100 colonnes),
+    /// sinon en dessous ; masqué en compact sous 100 colonnes.
+    /// </summary>
+    private static PanelPlan PlanPanel(DashboardView v, bool roomy, int width)
+    {
+        if (!roomy && width < 100) return new PanelPlan(PanelMode.None, null, 0, width);
+
+        var side = width >= 130 && (!roomy || width - StatsPanel.SideWidth - PanelGap >= SessionTable.RoomyMinWidth);
+        // Sous le tableau, trois colonnes côte à côte : barres et noms plus courts.
+        var blocks = side ? StatsPanel.Build(v.Usage, v.Plan, v.Now) : StatsPanel.Build(v.Usage, v.Plan, v.Now, barWidth: 5, nameWidth: 12);
+        var (renderable, lines) = side ? StatsPanel.Side(blocks) : StatsPanel.Stacked(blocks);
+        return new PanelPlan(side ? PanelMode.Side : PanelMode.Below, renderable, lines, side ? width - StatsPanel.SideWidth - PanelGap : width);
+    }
+
+    /// <summary>Côte à côte : tableau à gauche, panneau à droite (alignés en haut).</summary>
+    private static IRenderable SideBySide(IRenderable left, PanelPlan panel)
+    {
+        var grid = new Grid()
+            .AddColumn(new GridColumn().NoWrap().Padding(new Padding(0, 0, PanelGap, 0)).Width(panel.TableWidth + PanelGap))
+            .AddColumn(new GridColumn().NoWrap().Padding(new Padding(0)).Width(StatsPanel.SideWidth));
+        grid.AddRow(left, panel.Renderable!);
+        return grid;
+    }
+
     // ---- choix de la densité ---------------------------------------------------------------------------------------
 
     private static bool ChooseRoomy(DashboardView v, IReadOnlyList<SessionView> sessions, SessionView? selected, int statusLines, int width, int height)
     {
         if (width < SessionTable.RoomyMinWidth || v.Density == DensityMode.Compact) return false;
         if (v.Density == DensityMode.Roomy) return true;
-        return RoomyLines(sessions, HasNeeds(selected), statusLines, HelpLines(width, height, v.Inner, v.ShowAll, v.All.Count - sessions.Count, v.ReturnShortcut).Count) <= height - 1;
+        var panel = PlanPanel(v, roomy: true, width);
+        return RoomyLines(sessions, HasNeeds(selected), statusLines,
+                   HelpLines(width, height, v.Inner, v.ShowAll, v.All.Count - sessions.Count, v.ReturnShortcut).Count,
+                   panel.Mode == PanelMode.Side ? panel.Lines : 0, panel.Mode == PanelMode.Below ? panel.Lines : 0) <= height - 1;
     }
 
     private static bool HasNeeds(SessionView? s) => s is { State: SessionState.WaitingInput, Needs: not null };
 
-    /// <summary>Nombre de lignes d'un rendu aéré pour ces sessions (en-tête, sections, tableaux, panneau, pied de page).</summary>
-    public static int RoomyLines(IReadOnlyList<SessionView> window, bool needsPanel, int statusLines, int footerKeyLines)
+    /// <summary>Nombre de lignes d'un rendu aéré pour ces sessions (en-tête, sections, tableaux, panneaux, pied de page).</summary>
+    public static int RoomyLines(IReadOnlyList<SessionView> window, bool needsPanel, int statusLines, int footerKeyLines,
+        int sidePanelLines = 0, int belowPanelLines = 0)
     {
         var active = window.Count(s => s.State != SessionState.Finished);
         var finished = window.Count - active;
-        var lines = 3; // titre, usage, ligne vide
+        var sectionLines = 0;
         var sections = 0;
         // titre de section (1) + tableau : bordure haute, en-têtes, trait, n lignes + (n-1) traits, bordure basse
-        if (active > 0 || window.Count == 0) { lines += 2 * Math.Max(active, 1) + 4; sections++; }
-        if (finished > 0) { lines += 2 * finished + 4; sections++; }
-        if (sections == 2) lines += 1; // ligne vide entre les sections
-        if (needsPanel) lines += 4;    // ligne vide + panneau de 3 lignes
-        lines += statusLines + (statusLines > 0 ? 1 : 0); // lignes d'état précédées d'une ligne vide
-        return lines + 2 + footerKeyLines; // ligne vide + trait + touches
+        if (active > 0 || window.Count == 0) { sectionLines += 2 * Math.Max(active, 1) + 4; sections++; }
+        if (finished > 0) { sectionLines += 2 * finished + 4; sections++; }
+        if (sections == 2) sectionLines += 1; // ligne vide entre les sections
+
+        var lines = 3 + Math.Max(sectionLines, sidePanelLines); // titre, usage, ligne vide ; le panneau de droite peut être plus haut
+        if (belowPanelLines > 0) lines += 1 + belowPanelLines;  // ligne vide + panneau sous le tableau
+        if (needsPanel) lines += 4;                              // ligne vide + panneau de 3 lignes
+        lines += statusLines + (statusLines > 0 ? 1 : 0);        // lignes d'état précédées d'une ligne vide
+        return lines + 2 + footerKeyLines;                       // ligne vide + trait + touches
     }
 
     // ---- rendu aéré ------------------------------------------------------------------------------------------------
@@ -81,14 +134,16 @@ public sealed class DashboardRenderer
     {
         var keys = HelpLines(width, height, v.Inner, v.ShowAll, v.All.Count - sessions.Count, v.ReturnShortcut);
         var needsPanel = HasNeeds(selected);
+        var panel = PlanPanel(v, roomy: true, width);
         var limit = height - 1; // une ligne de marge : jamais de défilement du terminal
         var index = sessions.ToList().FindIndex(s => s.Id == v.SelectedId);
 
         int Fit(int top)
         {
             for (var m = sessions.Count - top; m > 1; m--)
-                if (RoomyLines(sessions.Skip(top).Take(m).ToList(), needsPanel, status.Count, keys.Count) <= limit) return m;
-            return Math.Max(1, Math.Min(1, sessions.Count - top));
+                if (RoomyLines(sessions.Skip(top).Take(m).ToList(), needsPanel, status.Count, keys.Count,
+                        panel.Mode == PanelMode.Side ? panel.Lines : 0, panel.Mode == PanelMode.Below ? panel.Lines : 0) <= limit) return m;
+            return 1;
         }
 
         var capacity = Fit(_scrollTop);
@@ -104,18 +159,33 @@ public sealed class DashboardRenderer
             Blank()
         };
 
+        // Les sections (titres + tableaux) : positions d'écran mémorisées au passage pour relier un clic à une session.
+        var left = new List<IRenderable>();
+        var line = 4; // lignes 1 à 3 : titre, usage, ligne vide
+        void AddSection(string title, List<SessionView> rows)
+        {
+            left.Add(new Markup(title));
+            left.Add(SessionTable.Build(rows, panel.TableWidth, v.SelectedId, style: TableStyle.Dashboard));
+            var tableStart = line + 1;
+            for (var i = 0; i < rows.Count; i++) _hits.Add((tableStart + 3 + 2 * i, rows[i].Id)); // bordure, en-têtes, trait, puis une ligne sur deux
+            line = tableStart + 2 * Math.Max(rows.Count, 1) + 3;
+        }
+
         var active = page.Where(s => s.State != SessionState.Finished).ToList();
         var finished = page.Where(s => s.State == SessionState.Finished).ToList();
         if (active.Count > 0 || page.Count == 0)
-        {
-            lines.Add(new Markup($"[bold]Sessions actives[/] [grey]({sessions.Count(s => s.State != SessionState.Finished)})[/]"));
-            lines.Add(SessionTable.Build(active, width, v.SelectedId, style: TableStyle.Dashboard));
-        }
+            AddSection($"[bold]Sessions actives[/] [grey]({sessions.Count(s => s.State != SessionState.Finished)})[/]", active);
         if (finished.Count > 0)
         {
-            if (active.Count > 0) lines.Add(Blank());
-            lines.Add(new Markup($"[bold]Terminées[/] [grey]({sessions.Count(s => s.State == SessionState.Finished)})[/]"));
-            lines.Add(SessionTable.Build(finished, width, v.SelectedId, style: TableStyle.Dashboard));
+            if (active.Count > 0) { left.Add(Blank()); line++; }
+            AddSection($"[bold]Terminées[/] [grey]({sessions.Count(s => s.State == SessionState.Finished)})[/]", finished);
+        }
+
+        lines.Add(panel.Mode == PanelMode.Side ? SideBySide(new Rows(left), panel) : new Rows(left));
+        if (panel.Mode == PanelMode.Below)
+        {
+            lines.Add(Blank());
+            lines.Add(panel.Renderable!);
         }
 
         if (needsPanel)
@@ -160,11 +230,19 @@ public sealed class DashboardRenderer
             footer.Add(new Markup($"[yellow]{Fmt.Safe($"▶ {selected!.Name} attend : {selected.Needs}", width - 1)}[/]"));
         footer.AddRange(HelpLines(width, height, v.Inner, v.ShowAll, v.All.Count - sessions.Count, v.ReturnShortcut).Select(k => (IRenderable)new Markup(k)));
 
-        // Lignes disponibles pour les sessions : hauteur - en-tête - titres de colonnes - pied de page - 1 de marge.
-        var rows = Math.Max(1, height - 1 - 1 - footer.Count - 1);
+        // Lignes disponibles : hauteur - en-tête - pied de page - 1 de marge ; le tableau y prend 1 ligne de titres + les sessions.
+        var available = height - 1 - footer.Count - 1;
+        var panel = PlanPanel(v, roomy: false, width);
+        // Un panneau trop haut pour le terminal est masqué plutôt que de rogner les sessions.
+        if (panel.Mode == PanelMode.Side && panel.Lines > available) panel = new PanelPlan(PanelMode.None, null, 0, width);
+        if (panel.Mode == PanelMode.Below && available - panel.Lines - 1 < Math.Min(3, sessions.Count) + 1) panel = new PanelPlan(PanelMode.None, null, 0, width);
+        if (panel.Mode == PanelMode.Below) available -= panel.Lines + 1;
+
+        var rows = Math.Max(1, available - 1);
         var index = sessions.ToList().FindIndex(s => s.Id == v.SelectedId);
         _scrollTop = SessionTable.ScrollTop(sessions.Count, index, rows, _scrollTop);
         var page = sessions.Skip(_scrollTop).Take(rows).ToList();
+        for (var i = 0; i < page.Count; i++) _hits.Add((3 + i, page[i].Id)); // ligne 1 : en-tête ; ligne 2 : titres de colonnes
 
         var position = sessions.Count > rows ? $"  [grey][[{_scrollTop + 1}-{_scrollTop + page.Count}/{sessions.Count}]][/]" : "";
         var wide = width >= 126;
@@ -173,7 +251,13 @@ public sealed class DashboardRenderer
             : wide ? DetailRenderer.UsageLine(v.Usage) + "  [grey](hors cache lu)[/]" : DetailRenderer.UsageLineCompact(v.Usage);
         var header = new Markup($"[bold]Sémaphore[/] [grey]{AppInfo.Version} {v.Now.ToLocalTime():HH:mm}[/]  {usage}{position}");
 
-        var lines = new List<IRenderable> { header, SessionTable.Build(page, width, v.SelectedId) };
+        var table = SessionTable.Build(page, panel.TableWidth, v.SelectedId);
+        var lines = new List<IRenderable> { header, panel.Mode == PanelMode.Side ? SideBySide(table, panel) : table };
+        if (panel.Mode == PanelMode.Below)
+        {
+            lines.Add(Blank());
+            lines.Add(panel.Renderable!);
+        }
         lines.AddRange(footer);
         return new Rows(lines);
     }
