@@ -1,0 +1,117 @@
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace Semaphore.Core.Pty;
+
+/// <summary>Appels Win32 de ConPTY et de création de processus.</summary>
+[SupportedOSPlatform("windows")]
+internal static class WindowsNative
+{
+    internal const uint ExtendedStartupInfoPresent = 0x00080000;
+    internal const uint CreateUnicodeEnvironment = 0x00000400;
+    internal const uint CreateNewProcessGroup = 0x00000200;
+    internal const uint DetachedProcess = 0x00000008;
+    internal const uint Infinite = 0xFFFFFFFF;
+    internal static readonly IntPtr ProcThreadAttributePseudoConsole = (IntPtr)0x00020016;
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Coord
+    {
+        public short X;
+        public short Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct StartupInfo
+    {
+        public int Size;
+        public IntPtr Reserved;
+        public IntPtr Desktop;
+        public IntPtr Title;
+        public int X, Y, XSize, YSize, XCountChars, YCountChars, FillAttribute, Flags;
+        public short ShowWindow, Reserved2Size;
+        public IntPtr Reserved2;
+        public IntPtr StdInput, StdOutput, StdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct StartupInfoEx
+    {
+        public StartupInfo StartupInfo;
+        public IntPtr AttributeList;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct ProcessInformation
+    {
+        public IntPtr Process;
+        public IntPtr Thread;
+        public int ProcessId;
+        public int ThreadId;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool CreatePipe(out SafeFileHandle readPipe, out SafeFileHandle writePipe, IntPtr attributes, uint size);
+
+    [DllImport("kernel32.dll")]
+    internal static extern int CreatePseudoConsole(Coord size, SafeFileHandle input, SafeFileHandle output, uint flags, out IntPtr console);
+
+    [DllImport("kernel32.dll")]
+    internal static extern int ResizePseudoConsole(IntPtr console, Coord size);
+
+    [DllImport("kernel32.dll")]
+    internal static extern void ClosePseudoConsole(IntPtr console);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attribute, IntPtr value, IntPtr size, IntPtr previous, IntPtr returnSize);
+
+    [DllImport("kernel32.dll")]
+    internal static extern void DeleteProcThreadAttributeList(IntPtr list);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool CreateProcessW(string? application, StringBuilder commandLine, IntPtr processAttributes, IntPtr threadAttributes,
+        [MarshalAs(UnmanagedType.Bool)] bool inheritHandles, uint flags, IntPtr environment, string? currentDirectory,
+        ref StartupInfoEx startupInfo, out ProcessInformation processInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool CloseHandle(IntPtr handle);
+
+    internal static Coord ToCoord(int cols, int rows) => new() { X = (short)cols, Y = (short)rows };
+
+    /// <summary>
+    /// Lance un processus coupé de tout terminal, sans fenêtre (<c>DETACHED_PROCESS</c>, nouveau groupe) : il survit à la console de
+    /// l'appelant. Aucune poignée n'est héritée.
+    /// </summary>
+    internal static int StartDetached(IReadOnlyList<string> command)
+    {
+        var info = new StartupInfoEx { StartupInfo = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>() } }; // pas d'attribut étendu : taille de STARTUPINFO
+        var commandLine = new StringBuilder(string.Join(' ', command.Select(WindowsCommandLine.Quote)));
+        if (!CreateProcessW(command[0], commandLine, IntPtr.Zero, IntPtr.Zero, false, DetachedProcess | CreateNewProcessGroup | CreateUnicodeEnvironment,
+                IntPtr.Zero, null, ref info, out var process))
+            throw new IOException($"CreateProcess a échoué (erreur Win32 {Marshal.GetLastPInvokeError()}).");
+        CloseHandle(process.Thread);
+        CloseHandle(process.Process);
+        return process.ProcessId;
+    }
+}
