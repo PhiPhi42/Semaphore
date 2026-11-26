@@ -157,10 +157,18 @@ public sealed class FakeTmux : ITmux
     public void SendLine(string paneId, string text, bool clearInputFirst = false)
     {
         Sent.Add((paneId, text));
+        Operations.Add((clearInputFirst ? "clear+" : "") + "send:" + text);
         if (clearInputFirst) SentWithClear.Add((paneId, text));
+        AfterSend?.Invoke();
     }
     public void Go(string windowTarget) => GoTargets.Add(windowTarget);
     public List<(string Target, string Option, string Value)> WindowOptions { get; } = [];
+    public List<string> Respawned { get; } = [];
+    public List<string> Killed { get; } = [];
+    public Action? AfterSend { get; set; }
+    public List<string> Operations { get; } = []; // ordre des opérations : envois, fermetures
+    public void KillWindow(string windowTarget) { Killed.Add(windowTarget); Operations.Add("kill:" + windowTarget); }
+    public void RespawnPane(string paneId) => Respawned.Add(paneId);
     public void SetWindowOption(string windowTarget, string option, string value) => WindowOptions.Add((windowTarget, option, value));
 }
 

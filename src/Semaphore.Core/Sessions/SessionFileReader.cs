@@ -72,6 +72,7 @@ public sealed class AgentsClient
     {
         public IReadOnlyList<AgentEntry> Items = [];
         public DateTimeOffset At = DateTimeOffset.MinValue;
+        public bool HasData; // au moins une réponse valide obtenue (donc un « dernier bon résultat » existe)
     }
 
     private readonly Cache _plain = new();
@@ -84,6 +85,9 @@ public sealed class AgentsClient
         _ttl = options.AgentsCacheTtl;
         _locate = locate ?? (() => ExecutableLocator.Find("claude"));
     }
+
+    /// <summary>Vrai si une réponse valide de claude agents a déjà été obtenue (le résultat, même ancien, fait foi).</summary>
+    public bool HasData(bool includeAll = false) => (includeAll ? _all : _plain).HasData;
 
     /// <summary>Dernière erreur rencontrée (affichable), null si tout va bien.</summary>
     public string? LastError { get; private set; }
@@ -116,6 +120,7 @@ public sealed class AgentsClient
         {
             var parsed = ParseAgents(result.StdOut);
             LastError = null;
+            cache.HasData = true;
             return cache.Items = parsed;
         }
         catch (JsonException ex)

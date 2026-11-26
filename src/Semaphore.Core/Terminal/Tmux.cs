@@ -4,7 +4,8 @@ using Semaphore.Core.Processes;
 
 public sealed record TmuxPane(
     string Session, int WindowIndex, string WindowName, string PaneId, int PanePid,
-    string? CurrentCommand = null, bool InMode = false, string? SemName = null)
+    string? CurrentCommand = null, bool InMode = false, string? SemName = null,
+    string? StartCommand = null, bool Dead = false, string? SemAttach = null, string? SemSession = null)
 {
     /// <summary>Cible de fenêtre au format tmux (<c>session:index</c>).</summary>
     public string WindowTarget => $"{Session}:{WindowIndex}";
@@ -37,11 +38,17 @@ public interface ITmux
 
     /// <summary>Définit une option utilisateur de la fenêtre (<c>@sem-name</c>…).</summary>
     void SetWindowOption(string windowTarget, string option, string value);
+
+    /// <summary>Ferme une fenêtre (<c>kill-window</c>).</summary>
+    void KillWindow(string windowTarget);
+
+    /// <summary>Relance la commande d'origine d'un panneau mort (<c>respawn-pane -k</c>), sans créer de nouvelle fenêtre.</summary>
+    void RespawnPane(string paneId);
 }
 
 public sealed class Tmux : ITmux
 {
-    private const string ListFormat = "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{pane_in_mode}\t#{pane_current_command}\t#{@sem-name}\t#{window_name}";
+    private const string ListFormat = "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{pane_in_mode}\t#{pane_current_command}\t#{@sem-name}\t#{@sem-attach}\t#{@sem-session}\t#{pane_dead}\t#{pane_start_command}\t#{window_name}";
     private const string TargetFormat = "#{session_name}:#{window_index}";
 
     private readonly IProcessRunner _runner;
@@ -74,10 +81,13 @@ public sealed class Tmux : ITmux
         var panes = new List<TmuxPane>();
         foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
-            var parts = line.TrimEnd('\r').Split('\t', 8);
+            var parts = line.TrimEnd('\r').Split('\t', 12);
             if (parts.Length < 5 || !int.TryParse(parts[1], out var index) || !int.TryParse(parts[2], out var pid)) continue;
-            if (parts.Length >= 8) // session, index, pid, pane_id, in_mode, commande, @sem-name, nom de fenêtre
-                panes.Add(new TmuxPane(parts[0], index, parts[7], parts[3], pid, parts[5], parts[4] == "1", NullIfEmpty(parts[6])));
+            if (parts.Length >= 12) // session, index, pid, pane_id, in_mode, commande, @sem-name, @sem-attach, @sem-session, dead, start_command, fenêtre
+                panes.Add(new TmuxPane(parts[0], index, parts[11], parts[3], pid, parts[5], parts[4] == "1", NullIfEmpty(parts[6]),
+                    NullIfEmpty(parts[10]), parts[9] == "1", NullIfEmpty(parts[7]), NullIfEmpty(parts[8])));
+            else if (parts.Length >= 8) // session, index, pid, pane_id, in_mode, commande, @sem-name, nom de fenêtre
+                panes.Add(new TmuxPane(parts[0], index, string.Join('\t', parts[7..]), parts[3], pid, parts[5], parts[4] == "1", NullIfEmpty(parts[6])));
             else if (parts.Length == 7) // session, index, pid, pane_id, in_mode, commande, nom de fenêtre
                 panes.Add(new TmuxPane(parts[0], index, parts[6], parts[3], pid, parts[5], parts[4] == "1"));
             else // ancien format : session, index, pid, pane_id, nom de fenêtre
@@ -87,6 +97,18 @@ public sealed class Tmux : ITmux
     }
 
     private static string? NullIfEmpty(string s) => string.IsNullOrWhiteSpace(s) ? null : s;
+
+    public void KillWindow(string windowTarget)
+    {
+        var result = _runner.Run(Binary, ["kill-window", "-t", windowTarget]);
+        if (!result.Success) throw new SemException($"tmux : échec de la fermeture de la fenêtre ({FirstLine(result.StdErr)}).");
+    }
+
+    public void RespawnPane(string paneId)
+    {
+        var result = _runner.Run(Binary, ["respawn-pane", "-k", "-t", paneId]);
+        if (!result.Success) throw new SemException($"tmux : échec de la relance du panneau ({FirstLine(result.StdErr)}).");
+    }
 
     public void SetWindowOption(string windowTarget, string option, string value)
     {

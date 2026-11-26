@@ -31,6 +31,11 @@ public sealed class SessionActions
     private readonly Func<string?> _locateClaude;
     private readonly IProcessTable? _processes;
     private readonly TrustChecker? _trust;
+    private readonly IProcessRunner? _runner;
+    private readonly Action<TimeSpan> _sleep;
+
+    private const int CloseWaitAttempts = 20; // 20 x 250 ms = 5 s au plus pour que claude quitte
+    private static readonly TimeSpan CloseWaitStep = TimeSpan.FromMilliseconds(250);
 
     private static readonly HashSet<string> Shells = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -38,13 +43,16 @@ public sealed class SessionActions
     };
 
     /// <param name="processes">Si fourni, permet de revérifier avant chaque envoi que le panneau héberge bien le processus claude.</param>
-    public SessionActions(ITmux tmux, SemOptions options, Func<string?>? locateClaude = null, IProcessTable? processes = null, TrustChecker? trust = null)
+    public SessionActions(ITmux tmux, SemOptions options, Func<string?>? locateClaude = null, IProcessTable? processes = null, TrustChecker? trust = null,
+        IProcessRunner? runner = null, Action<TimeSpan>? sleep = null)
     {
         _tmux = tmux;
         _options = options;
         _locateClaude = locateClaude ?? (() => ExecutableLocator.Find("claude"));
         _processes = processes;
         _trust = trust;
+        _runner = runner;
+        _sleep = sleep ?? Thread.Sleep;
     }
 
     /// <summary>
@@ -132,6 +140,14 @@ public sealed class SessionActions
     {
         if (session.TmuxTarget != null) return session.TmuxTarget;
 
+        // Une fenêtre affiche peut-être déjà cette session (vue périmée, ou créée avant le dernier rafraîchissement) :
+        // on la réutilise au lieu d'en ouvrir une nouvelle ; si son panneau est mort (remain-on-exit), on le relance.
+        if (WindowMatcher.Find(_tmux.ListPanes(), session.JobId, session.SessionId) is { } existing)
+        {
+            if (existing.Dead) _tmux.RespawnPane(existing.PaneId);
+            return existing.WindowTarget;
+        }
+
         var claude = _locateClaude() ?? throw new SemException("claude est introuvable dans le PATH.");
         List<string> command;
         if (session.IsBackground && (session.Alive || session.State == SessionState.Finished || session.JobId != null))
@@ -153,7 +169,9 @@ public sealed class SessionActions
         var dir = session.Cwd is { } cwd && Directory.Exists(cwd)
             ? cwd
             : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        return OpenWindow(Slug.ForDirectory(session.Cwd), dir, command, session.Name);
+        var attaching = command.Count >= 2 && command[1] == "attach";
+        return OpenWindow(Slug.ForDirectory(session.Cwd), dir, command, session.Name,
+            attachId: attaching ? session.JobId ?? session.Id : null, sessionId: attaching ? null : session.SessionId);
     }
 
     /// <summary>Bascule le terminal sur la session (la rouvre dans tmux au besoin).</summary>
@@ -186,6 +204,83 @@ public sealed class SessionActions
         _tmux.SendLine(pane.PaneId, text, clearInputFirst);
     }
 
+    /// <summary>
+    /// Ferme une session. Session bg : <c>claude stop</c> (conversation conservée) puis fermeture des fenêtres d'attache.
+    /// Session interactive dans tmux : <c>/exit</c> puis, si la fenêtre reste ouverte (panneau mort), <c>kill-window</c>.
+    /// Jamais de signal sur un processus ; jamais de suppression (<c>claude rm</c>).
+    /// </summary>
+    public string Close(SessionView session, bool allowWaiting = false)
+    {
+        if (session.State == SessionState.Finished)
+            throw new SemException($"« {session.Name} » est déjà terminée : rien à fermer.");
+        if (session.IsBackground) return CloseBackground(session);
+
+        if (session.TmuxPaneId is null)
+        {
+            if (session.Alive)
+                throw new SemException(
+                    $"« {session.Name} » tourne dans un terminal hors tmux (pid {session.Pid}) : ferme-la dans ce terminal (/exit). Sémaphore ne tue jamais un processus.");
+            throw new SemException($"« {session.Name} » n'a ni processus ni fenêtre : rien à fermer.");
+        }
+        return CloseInteractive(session, allowWaiting);
+    }
+
+    private string CloseBackground(SessionView session)
+    {
+        var claude = _locateClaude() ?? throw new SemException("claude est introuvable dans le PATH.");
+        var runner = _runner ?? throw new SemException("Impossible d'arrêter une session bg sans exécuteur de commandes.");
+
+        var result = runner.Run(claude, ["stop", session.JobId ?? session.Id]);
+        if (!result.Success)
+            throw new SemException($"claude stop a échoué : {FirstLine(result.StdErr, result.StdOut)}");
+
+        // Les fenêtres « claude attach » qui l'affichaient n'ont plus d'objet.
+        var windows = _tmux.ListPanes()
+            .Where(p => WindowMatcher.ShowsSession(p, session.JobId, session.SessionId))
+            .Select(p => p.WindowTarget).Distinct().ToList();
+        var closed = 0;
+        foreach (var window in windows)
+        {
+            try { _tmux.KillWindow(window); closed++; }
+            catch (SemException) { /* fenêtre déjà fermée entre-temps */ }
+        }
+        return $"« {session.Name} » arrêtée (conversation conservée, « sem go {session.Id} » la rouvre)"
+               + (closed > 0 ? $" ; {closed} fenêtre(s) tmux fermée(s)." : ".");
+    }
+
+    private string CloseInteractive(SessionView session, bool allowWaiting)
+    {
+        if (session.State == SessionState.WaitingInput && !allowWaiting)
+            throw new SemException($"« {session.Name} » attend une réponse : /exit serait pris pour cette réponse. Confirme explicitement.");
+
+        var pane = VerifyPane(session); // mêmes garde-fous que send : panneau existant, hors copy-mode, pas un shell, bon processus
+        _tmux.SendLine(pane.PaneId, "/exit", clearInputFirst: true);
+
+        for (var i = 0; i < CloseWaitAttempts && !HasEnded(session, pane.PaneId); i++) _sleep(CloseWaitStep);
+        if (!HasEnded(session, pane.PaneId))
+            throw new SemException($"claude n'a pas quitté dans les 5 s (« {session.Name} » travaille peut-être encore) : la fenêtre est laissée ouverte.");
+
+        var remaining = _tmux.ListPanes().FirstOrDefault(p => p.PaneId == pane.PaneId);
+        if (remaining is { Dead: true })
+        {
+            _tmux.KillWindow(remaining.WindowTarget); // remain-on-exit : le panneau mort reste affiché
+            return $"« {session.Name} » fermée (fenêtre {remaining.WindowTarget} supprimée).";
+        }
+        return remaining is null
+            ? $"« {session.Name} » fermée."
+            : $"claude a quitté ; la fenêtre {remaining.WindowTarget} reste ouverte (un shell y tourne).";
+    }
+
+    private bool HasEnded(SessionView session, string paneId)
+    {
+        var pane = _tmux.ListPanes().FirstOrDefault(p => p.PaneId == paneId);
+        if (pane is null || pane.Dead) return true;
+        return _processes != null && session.Pid is { } pid && !_processes.Snapshot().Exists(pid);
+    }
+
+    private static string FirstLine(params string[] texts) =>
+        texts.Select(t => t.Split('\n', 2)[0].Trim()).FirstOrDefault(t => t.Length > 0) ?? "erreur inconnue";
+
     /// <summary>Revérifie, avec des données fraîches, que le panneau visé héberge toujours la session et peut recevoir du texte.</summary>
     private TmuxPane VerifyPane(SessionView session)
     {
@@ -196,6 +291,16 @@ public sealed class SessionActions
         if (pane.CurrentCommand is { } cmd && Shells.Contains(cmd))
             throw new SemException($"La fenêtre de « {session.Name} » exécute un shell ({cmd}) et non claude : rien n'a été envoyé.");
 
+        if (session.TmuxViaWindow)
+        {
+            // Fenêtre « claude attach » / « --resume » : le processus du panneau est un client, pas la session elle-même.
+            // On exige que le panneau soit vivant et reste dédié à cette session (option ou commande de démarrage, jamais un shell).
+            if (pane.Dead) throw new SemException($"Le panneau de « {session.Name} » est terminé : rouvre la session avec « sem go {session.Id} ».");
+            if (!WindowMatcher.ShowsSession(pane, session.JobId, session.SessionId))
+                throw new SemException($"La fenêtre de « {session.Name} » n'affiche plus cette session : rien n'a été envoyé.");
+            return pane;
+        }
+
         if (_processes != null && session.Pid is { } pid)
         {
             var tree = _processes.Snapshot();
@@ -205,13 +310,16 @@ public sealed class SessionActions
         return pane;
     }
 
-    private string OpenWindow(string slug, string dir, IReadOnlyList<string> command, string? semName)
+    private string OpenWindow(string slug, string dir, IReadOnlyList<string> command, string? semName, string? attachId = null, string? sessionId = null)
     {
         var existing = _tmux.ListPanes().Where(p => p.Session == _options.TmuxSession).Select(p => p.WindowName);
         var name = Slug.Unique(slug, existing);
         var target = _tmux.CreateWindow(_options.TmuxSession, name, dir, command);
         // Nom voulu, mémorisé dans la fenêtre : Claude Code peut enregistrer un autre nom (agent par défaut).
         if (!string.IsNullOrWhiteSpace(semName)) _tmux.SetWindowOption(target, "@sem-name", semName.Trim());
+        // Identité de la session affichée : évite d'ouvrir une deuxième fenêtre pour la même session.
+        if (!string.IsNullOrWhiteSpace(attachId)) _tmux.SetWindowOption(target, "@sem-attach", attachId);
+        if (!string.IsNullOrWhiteSpace(sessionId)) _tmux.SetWindowOption(target, "@sem-session", sessionId);
         return target;
     }
 }

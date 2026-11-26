@@ -171,6 +171,57 @@ public sealed class CompactCommand : Command<CompactSettings>
     }
 }
 
+public sealed class CloseSettings : SessionArgSettings
+{
+    [CommandOption("-y|--yes")]
+    [Description("Ne demande pas de confirmation.")]
+    public bool Yes { get; init; }
+}
+
+/// <summary>Confirmation de fermeture, renforcée si la session travaille ou attend.</summary>
+public static class CloseGuard
+{
+    public static string Prompt(SessionView s)
+    {
+        var name = Markup.Escape(s.Name);
+        return s.State switch
+        {
+            SessionState.Running => $"[red]Claude travaille encore : la tâche sera interrompue.[/] Fermer [bold]{name}[/] ?",
+            SessionState.WaitingInput => $"[yellow]{name} attend une réponse.[/] Fermer [bold]{name}[/] quand même ?",
+            _ => $"Fermer [bold]{name}[/] ?"
+        };
+    }
+
+    /// <summary>Vrai si la fermeture est confirmée (--yes, ou réponse de l'utilisateur).</summary>
+    public static bool Confirm(SessionView s, bool yes)
+    {
+        if (yes) return true;
+        if (!AnsiConsole.Profile.Capabilities.Interactive)
+            throw new SemException("Confirmation impossible hors terminal interactif : ajoute --yes.");
+        return AnsiConsole.Confirm(Prompt(s), defaultValue: false);
+    }
+}
+
+public sealed class CloseCommand : Command<CloseSettings>
+{
+    private readonly SessionCatalog _catalog;
+    private readonly SessionActions _actions;
+
+    public CloseCommand(SessionCatalog catalog, SessionActions actions)
+    {
+        _catalog = catalog;
+        _actions = actions;
+    }
+
+    public override int Execute(CommandContext context, CloseSettings settings, CancellationToken cancellationToken)
+    {
+        var session = _catalog.FindDetailed(settings.Session);
+        if (!CloseGuard.Confirm(session, settings.Yes)) { AnsiConsole.MarkupLine("[grey]Annulé.[/]"); return 0; }
+        AnsiConsole.MarkupLine($"[green]✓[/] {Markup.Escape(_actions.Close(session, allowWaiting: true))}");
+        return 0;
+    }
+}
+
 public sealed class ClearSettings : SessionArgSettings
 {
     [CommandOption("-y|--yes")]

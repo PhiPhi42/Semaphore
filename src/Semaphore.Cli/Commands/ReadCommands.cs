@@ -52,7 +52,8 @@ public sealed class LsCommand : Command<LsSettings>
                 inTmux = s.InTmux, tmuxTarget = s.TmuxTarget, s.Model,
                 contextTokens = s.ContextTokens, contextMax = s.ContextMax, contextPercent = Math.Round(s.ContextPercent, 1),
                 tokens = new { s.Tokens.Input, s.Tokens.Output, s.Tokens.CacheRead, s.Tokens.CacheCreation },
-                agentsActive = s.AgentsActive, agentsTotal = s.AgentsTotal, s.LastQuestion, s.StartedAt, s.UpdatedAt
+                agentsActive = s.AgentsActive, agentsTotal = s.AgentsTotal, s.LastQuestion, s.StartedAt, s.UpdatedAt,
+                s.Needs, s.Detail, s.Result
             });
             Console.Out.WriteLine(JsonSerializer.Serialize(dto, JsonOptions));
             return 0;

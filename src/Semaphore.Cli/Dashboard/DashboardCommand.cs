@@ -15,7 +15,7 @@ public sealed class DashboardCommand : Command
     private static readonly TimeSpan RefreshEvery = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan UsageRefreshEvery = TimeSpan.FromSeconds(20);
 
-    private enum Key { None, Quit, Go, New, Detail, Compact, Clear, Agents, Send }
+    private enum Key { None, Quit, Go, New, Detail, Compact, Clear, Agents, Send, Close }
 
     private readonly SessionCatalog _catalog;
     private readonly SessionActions _actions;
@@ -203,6 +203,7 @@ public sealed class DashboardCommand : Command
             'v' => Key.Detail,
             'c' => Key.Compact,
             'x' => Key.Clear,
+            'f' => Key.Close,
             'a' => Key.Agents,
             's' => Key.Send,
             _ => Key.None
@@ -228,7 +229,7 @@ public sealed class DashboardCommand : Command
 
         var width = Math.Max(40, Console.WindowWidth);
         var height = Math.Max(8, Console.WindowHeight);
-        var wide = width >= 100;
+        var wide = width >= 126;
         var sessions = SessionFilter.Visible(all, showAll);
         var hidden = all.Count - sessions.Count;
 
@@ -237,17 +238,20 @@ public sealed class DashboardCommand : Command
         var waiting = sessions.Where(s => s.State == SessionState.WaitingInput).Select(s => s.Name).ToList();
         if (waiting.Count > 0)
             footer.Add(new Markup($"[yellow]{Fmt.Safe("◆ " + string.Join(", ", waiting) + " : réponse attendue (s)", width - 1)}[/]"));
+        // Action humaine attendue par la session sélectionnée (state.json du démon : needs).
+        if (sessions.FirstOrDefault(s => s.Id == selectedId) is { State: SessionState.WaitingInput, Needs: { } needs } sel)
+            footer.Add(new Markup($"[yellow]{Fmt.Safe($"▶ {sel.Name} attend : {needs}", width - 1)}[/]"));
         if (error != null)
             footer.Add(new Markup($"[yellow]{Fmt.Safe("⚠ Rafraîchissement impossible (dernier état gardé) : " + error, width - 1)}[/]"));
         if (_catalog.Warning is { } warning)
             footer.Add(new Markup($"[yellow]{Fmt.Safe("⚠ " + warning, width - 1)}[/]"));
         var hideHint = showAll ? "h masquer les vides" : hidden > 0 ? $"h vides (+{hidden})" : "h vides";
         if (wide)
-            footer.Add(new Markup($"[grey]{Fmt.Safe($"↑↓ choisir  ⏎ basculer  n nouvelle  v détail  c /compact  x /clear  a agents  s envoyer  {hideHint}  q quitter", width - 1)}[/]"));
+            footer.Add(new Markup($"[grey]{Fmt.Safe($"↑↓ choisir  ⏎ basculer  n nouvelle  v détail  c /compact  x /clear  a agents  s envoyer  f fermer  {hideHint}  q quitter", width - 1)}[/]"));
         else
         {
             footer.Add(new Markup($"[grey]{Fmt.Safe("↑↓ choisir  ⏎ basculer  n nouvelle  v détail  q quitter", width - 1)}[/]"));
-            footer.Add(new Markup($"[grey]{Fmt.Safe($"c /compact  x /clear  a agents  s envoyer  {hideHint}", width - 1)}[/]"));
+            footer.Add(new Markup($"[grey]{Fmt.Safe($"c /compact  x /clear  a agents  s envoyer  f fermer  {hideHint}", width - 1)}[/]"));
         }
 
         // Lignes disponibles pour les sessions : hauteur - en-tête - titres de colonnes - pied de page - 1 de marge.
@@ -316,6 +320,11 @@ public sealed class DashboardCommand : Command
                     _actions.Compact(session, instructions, allowWaiting: true);
                     AnsiConsole.MarkupLine("[green]✓[/] /compact envoyé.");
                     Thread.Sleep(600);
+                    break;
+                case Key.Close:
+                    if (!CloseGuard.Confirm(session!, yes: false)) break;
+                    AnsiConsole.MarkupLine($"[green]✓[/] {Markup.Escape(_actions.Close(session!, allowWaiting: true))}");
+                    Thread.Sleep(900);
                     break;
                 case Key.Clear:
                     if (AnsiConsole.Confirm($"Effacer le contexte de [bold]{Markup.Escape(session!.Name)}[/] (/clear) ?", defaultValue: false))

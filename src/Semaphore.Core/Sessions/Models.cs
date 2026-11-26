@@ -67,6 +67,9 @@ public sealed record SessionView
     public string? TmuxTarget { get; init; }
 
     public string? TmuxPaneId { get; init; }
+
+    /// <summary>La fenêtre a été trouvée par son contenu (<c>claude attach</c>/<c>--resume</c> dédié) et non par l'arbre de processus.</summary>
+    public bool TmuxViaWindow { get; init; }
     public string? WindowName { get; init; }
 
     public string? Model { get; init; }
@@ -76,6 +79,15 @@ public sealed record SessionView
     public int AgentsActive { get; init; }
     public int AgentsTotal { get; init; }
     public string? LastQuestion { get; init; }
+
+    /// <summary>Ligne d'activité du démon (state.json : <c>detail</c>), sessions bg.</summary>
+    public string? Detail { get; init; }
+
+    /// <summary>Action humaine attendue (state.json : <c>needs</c>) quand la session est bloquée.</summary>
+    public string? Needs { get; init; }
+
+    /// <summary>Dernier résultat (state.json : <c>output.result</c>).</summary>
+    public string? Result { get; init; }
     public DateTimeOffset? StartedAt { get; init; }
     public DateTimeOffset? UpdatedAt { get; init; }
     public string? TranscriptPath { get; init; }

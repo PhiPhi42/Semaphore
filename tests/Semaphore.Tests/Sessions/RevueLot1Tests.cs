@@ -218,7 +218,7 @@ public class CatalogRevueTests : IDisposable
 
     private void SessionFile(int pid, string sessionId, string? name = null, string? status = "idle", string? jobId = null) =>
         _dir.Write($".claude/sessions/{pid}.json",
-            JsonSerializer.Serialize(new { pid, sessionId, cwd = "/p/proj", name, status, jobId, kind = "bg" }));
+            JsonSerializer.Serialize(new { pid, sessionId, cwd = "/p/proj", name, status, jobId, kind = "interactive" }));
 
     [Fact]
     public void SessionId_en_double_dans_claude_agents_ne_fait_pas_planter()

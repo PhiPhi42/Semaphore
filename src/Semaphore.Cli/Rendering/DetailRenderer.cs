@@ -31,6 +31,13 @@ public sealed class DetailRenderer
         info.AddRow("[grey]Tokens[/]",
             $"entrée {Fmt.Tokens(s.Tokens.Input)} · sortie {Fmt.Tokens(s.Tokens.Output)} · " +
             $"cache lu {Fmt.Tokens(s.Tokens.CacheRead)} · cache créé {Fmt.Tokens(s.Tokens.CacheCreation)}");
+        // Informations du démon (sessions bg) : action attendue, activité en cours, dernier résultat.
+        if (s.State == Core.Sessions.SessionState.WaitingInput && s.Needs != null)
+            info.AddRow("[yellow]Attend[/]", $"[yellow]{Fmt.Safe(s.Needs)}[/]");
+        if (s.Detail != null && s.Detail != s.Result)
+            info.AddRow("[grey]Activité[/]", Fmt.Safe(s.Detail));
+        if (s.Result != null && s.State != Core.Sessions.SessionState.Running)
+            info.AddRow("[grey]Résultat[/]", Fmt.Safe(s.Result));
         rows.Add(new Panel(info).Header(" Session ").BorderColor(Color.Grey));
 
         TranscriptState? state = null;

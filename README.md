@@ -41,12 +41,13 @@ Commandes (`<s>` = id court, préfixe de sessionId, nom de fenêtre ou partie du
 
 | Commande | Rôle |
 |---|---|
-| `sem` | tableau de bord interactif : ↑↓ choisir, ⏎ basculer, n nouvelle, v détail, c /compact, x /clear, a agents, s envoyer, q quitter |
-| `sem ls [--json]` | liste des sessions (état, contexte, tokens, agents, dernière question) |
+| `sem` | tableau de bord interactif : ↑↓ choisir, ⏎ basculer, n nouvelle, v détail, c /compact, x /clear, a agents, s envoyer, f fermer, h sessions vides, q quitter |
+| `sem ls [--json] [--all]` | liste des sessions (état, contexte, tokens, agents, dernière question) ; `--all` affiche aussi les sessions vides ; le JSON expose `needs`, `detail`, `result` |
 | `sem show <s>` | questions, contexte, tokens par tour, agents |
 | `sem agents <s> [--full]` | sous-agents : type, consigne, outils, tokens, durée, rapport |
 | `sem usage` | tokens sur 5 h / aujourd'hui / 7 jours par modèle (valeurs absolues, pas d'API de quota) |
 | `sem new <projet\|chemin> [-n] [-m] [--model] [--effort] [--agent] [--permission-mode] [--worktree] [--from <s>] [--bg]` | nouvelle session dans une fenêtre tmux |
+| `sem close <s> [--yes]` | ferme une session après confirmation : bg = `claude stop` (conversation conservée) puis fermeture des fenêtres d'attache ; dans tmux = `/exit` puis suppression de la fenêtre morte ; hors tmux = refus (jamais de signal) |
 | `sem go <s>` | bascule (`switch-client` dans tmux, sinon `attach`) ; rouvre une session hors tmux (`claude attach` / `claude --resume`) |
 | `sem send <s> "texte"`, `sem compact <s> [instructions]`, `sem clear <s> [--yes]` | écrit dans la session via `tmux send-keys` (session dans tmux uniquement ; refusé si le panneau a changé ; `--yes` pour confirmer quand la session attend une réponse) |
 

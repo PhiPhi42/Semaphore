@@ -26,6 +26,7 @@ services.AddSingleton<AgentsClient>();
 services.AddSingleton<TranscriptLocator>();
 services.AddSingleton<TranscriptCache>();
 services.AddSingleton<SubagentReader>();
+services.AddSingleton<JobStateReader>();
 services.AddSingleton<SessionCatalog>();
 services.AddSingleton<TrustChecker>();
 services.AddSingleton<SessionActions>();
@@ -36,7 +37,7 @@ var app = new CommandApp<DashboardCommand>(new TypeRegistrar(services));
 app.Configure(config =>
 {
     config.SetApplicationName("sem");
-    config.SetApplicationVersion("0.3.0");
+    config.SetApplicationVersion("0.4.0");
     config.AddCommand<LsCommand>("ls").WithDescription("Liste les sessions Claude Code.");
     config.AddCommand<ShowCommand>("show").WithDescription("Détail d'une session : questions, contexte, tokens par tour, agents.");
     config.AddCommand<AgentsCommand>("agents").WithDescription("Sous-agents d'une session.");
@@ -45,6 +46,7 @@ app.Configure(config =>
     config.AddCommand<GoCommand>("go").WithDescription("Bascule sur une session (la rouvre au besoin).");
     config.AddCommand<SendCommand>("send").WithDescription("Envoie un message à une session tmux.");
     config.AddCommand<CompactCommand>("compact").WithDescription("Envoie /compact à une session.");
+    config.AddCommand<CloseCommand>("close").WithDescription("Ferme une session (bg : claude stop ; tmux : /exit), avec confirmation.");
     config.AddCommand<ClearCommand>("clear").WithDescription("Envoie /clear à une session (avec confirmation).");
 
     config.SetExceptionHandler((ex, _) =>
