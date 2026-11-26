@@ -57,11 +57,18 @@ public static class StatusLine
     }
 
     /// <summary>
-    /// Chemin de <c>sem</c> tel qu'il figure dans la commande de la ligne d'état : toujours entre guillemets (espaces possibles).
-    /// Sous Windows, les « \ » deviennent des « / » : Claude Code exécute la commande par Git Bash, qui mange les antislashs,
-    /// et <c>C:/…/sem.exe</c> passe partout.
+    /// Chemin de <c>sem</c> tel qu'il figure dans la commande de la ligne d'état. Sous Windows, les « \ » deviennent des « / » (Git Bash mange
+    /// les antislashs, et <c>C:/…/sem.exe</c> passe partout) et, sans caractère spécial, le chemin n'est PAS entouré de guillemets : une
+    /// commande qui commence par une chaîne entre guillemets n'est pas exécutée par PowerShell (il faudrait « &amp; »), alors qu'un chemin nu
+    /// marche dans Git Bash comme dans PowerShell. Avec un espace (nom d'utilisateur), les guillemets restent nécessaires (Git Bash seulement).
+    /// Ailleurs, toujours entre guillemets.
     /// </summary>
-    public static string CommandPath(string semPath, bool windows) => $"\"{(windows ? semPath.Replace('\\', '/') : semPath)}\"";
+    public static string CommandPath(string semPath, bool windows)
+    {
+        if (!windows) return $"\"{semPath}\"";
+        var path = semPath.Replace('\\', '/');
+        return path.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '.' or '_' or '-' or ':' or '+' or '@' or '~') ? path : $"\"{path}\"";
+    }
 
     /// <summary>Bloc à ajouter à ~/.claude/settings.json pour brancher <c>sem statusline</c>.</summary>
     public static string InstallBlock(string semPath, bool? windows = null)

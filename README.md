@@ -21,9 +21,9 @@ Maquette de l'interface : https://claude.ai/artifact/8xopzBpuuvfkhEn8jp5AZJ
 
 ## Prérequis
 
-- macOS ou Linux. Windows uniquement via WSL (Claude Code et tmux doivent être installés dans WSL).
+- macOS, Linux ou Windows 10 (1809) / 11 : voir la section [Windows](#windows).
 - .NET 10 SDK.
-- tmux 3.0 ou plus (`brew install tmux`).
+- tmux 3.0 ou plus (`brew install tmux`) sous macOS et Linux ; inutile avec le backend natif et sous Windows.
 - Claude Code (`claude` dans le PATH).
 
 ## Installation
@@ -57,6 +57,37 @@ Installation depuis les sources :
 dotnet pack src/Semaphore.Cli -c Release -o nupkg
 dotnet tool install -g --add-source ./nupkg Semaphore.Tool
 ```
+
+## Windows
+
+Sous Windows, sem n'utilise pas tmux : il héberge lui-même les sessions (backend natif, voir plus bas). C'est le choix par défaut.
+
+- **Prérequis** : Windows 10 1809 ou plus récent (pseudo-terminal ConPTY), .NET 10 SDK, Claude Code (`claude.exe`, ou le `claude.cmd` de npm, trouvé par `PATHEXT`), de préférence Windows Terminal. Terminaux testés visés : Windows Terminal avec Git Bash, PowerShell ou zsh (MSYS).
+- **Installation** : mêmes commandes que ci-dessus (source NuGet puis `dotnet tool install -g Semaphore.Tool`). L'outil est installé dans `%USERPROFILE%\.dotnet\tools\sem.exe` ; ouvrez un nouveau terminal pour que le PATH soit pris en compte.
+- **Utilisation** : `sem` ouvre le tableau de bord dans votre terminal ; une session s'ouvre dans le même terminal (touche `⏎` ou clic).
+- **Raccourcis** (préfixe `Ctrl+b`, comme tmux) :
+
+  | Raccourci | Effet |
+  |---|---|
+  | `Ctrl+b 0` | retour au tableau de bord |
+  | `Ctrl+b n` / `Ctrl+b p` | session suivante / précédente |
+  | `Ctrl+b d` | quitter sem ; les sessions continuent de tourner |
+  | `Ctrl+b Ctrl+b` | envoie un vrai `Ctrl+b` à Claude |
+
+- **Ligne d'état** (usage du forfait) : `sem statusline --install` affiche le bloc à ajouter à `%USERPROFILE%\.claude\settings.json`. Le chemin de `sem.exe` y figure avec des barres obliques et, s'il ne contient pas d'espace, sans guillemets : la commande est ainsi exécutée telle quelle par Git Bash comme par PowerShell. Avec un espace dans le chemin, les guillemets sont nécessaires et ne fonctionnent que sous Git Bash (PowerShell exigerait un `&` devant).
+- **Choix du backend** : `sem backend` affiche le backend courant, `sem backend tmux|native|auto` l'enregistre (`SEM_BACKEND` a priorité). tmux n'existe pas sous Windows.
+- **Limites** : un redémarrage de Windows arrête les sessions (comme tmux) ; une seule attache par session (la nouvelle remplace l'ancienne, l'ancienne revient au tableau de bord) ; pas de défilement de l'historique géré par sem (celui de Windows Terminal s'applique) ; les sessions lancées hors de sem (`claude` dans un autre terminal) sont listées mais sem ne peut ni leur écrire ni les fermer.
+
+## Backend natif (macOS et Linux, facultatif)
+
+Le backend natif remplace tmux par un hôte de sessions propre à sem (`sem host`, démarré à la demande, qui s'arrête seul 30 s après la dernière session). Il est facultatif sous macOS et Linux, où tmux reste le défaut :
+
+```bash
+sem backend native   # ou SEM_BACKEND=native pour un essai ponctuel
+sem backend tmux     # retour à tmux ; sem backend auto : défaut de la plateforme
+```
+
+Les sessions déjà ouvertes dans l'un des deux backends y restent. Avec le backend natif, le tableau de bord tourne dans votre terminal (pas de session tmux `sem`), les raccourcis sont ceux du tableau ci-dessus, et le journal de l'hôte est `~/.cache/semaphore/host.log`.
 
 ## Usage du forfait (facultatif)
 
@@ -127,6 +158,7 @@ La souris n'est activée que pour la session tmux `sem`.
 | `sem compact <s> [instructions]` | envoie `/compact` | `sem compact cymanage "garde le plan"` |
 | `sem clear <s> [--yes]` | envoie `/clear` | `sem clear cymanage --yes` |
 | `sem close <s> [--yes]` | ferme la session après confirmation | `sem close cymanage` |
+| `sem backend [tmux\|native\|auto]` | affiche ou enregistre l'hébergement des sessions | `sem backend native` |
 | `sem statusline [--install]` | ligne d'état Claude Code ; `--install` affiche le bloc à ajouter à `settings.json` | `sem statusline --install` |
 | `sem --version` (`-v`) | version installée | `sem --version` |
 
@@ -134,7 +166,7 @@ Options de `sem new` : `-n` (nom), `-m` (message initial), `--model`, `--effort`
 
 Les envois (`send`, `compact`, `clear`) ne fonctionnent que pour une session lancée dans tmux ; ils sont refusés si le panneau a changé, et `--yes` confirme quand la session attend une réponse. `sem close` arrête proprement la session (conversation conservée pour une session en arrière-plan) et refuse hors tmux : aucun signal n'est jamais envoyé.
 
-Variables d'environnement : `SEM_TMUX_SESSION` (défaut `sem`), `SEM_PROJECTS` (défaut `~/Projects`), `SEM_CONTEXT_MAX` / `SEM_CONTEXT_MAX_1M` (tailles de contexte, 200 000 / 1 000 000), `SEM_CONTEXT_1M_MODELS` (modèles à contexte 1 M).
+Variables d'environnement : `SEM_BACKEND` (`tmux` ou `native`), `SEM_TMUX_SESSION` (défaut `sem`), `SEM_PROJECTS` (défaut `~/Projects`), `SEM_CONTEXT_MAX` / `SEM_CONTEXT_MAX_1M` (tailles de contexte, 200 000 / 1 000 000), `SEM_CONTEXT_1M_MODELS` (modèles à contexte 1 M).
 
 ## Bon à savoir
 

@@ -435,6 +435,14 @@ public class RateLimitStoreTests : IDisposable
     }
 
     [Fact]
+    public void Sous_Windows_un_chemin_sans_espace_reste_nu_pour_fonctionner_sous_PowerShell_comme_sous_Git_Bash()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse("{" + StatusLine.InstallBlock(@"C:\Users\jean\.dotnet\tools\sem.exe", windows: true) + "}");
+
+        Assert.Equal("C:/Users/jean/.dotnet/tools/sem.exe statusline", doc.RootElement.GetProperty("statusLine").GetProperty("command").GetString());
+    }
+
+    [Fact]
     public void Le_chemin_de_sem_avec_des_espaces_est_entre_guillemets_dans_la_commande()
     {
         using var doc = System.Text.Json.JsonDocument.Parse("{" + StatusLine.InstallBlock(@"C:\Users\Jean Dupont\.dotnet\tools\sem.exe", windows: false) + "}");

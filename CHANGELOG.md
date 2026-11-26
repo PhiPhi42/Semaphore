@@ -3,9 +3,14 @@
 Toutes les évolutions notables de Sémaphore sont consignées ici.
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement [SemVer](https://semver.org/lang/fr/).
 
-## [Non publié]
+## [0.8.0] - 2026-11-26
 
 ### Ajouté
+- **Windows natif** (lots W1 à W4 du plan `docs/plan-windows.md`) : sem fonctionne sous Windows 10/11 sans tmux ni WSL, avec Windows Terminal (Git Bash, PowerShell, zsh MSYS). Voir la section Windows du README.
+- Hôte de sessions (`sem host`, commande cachée) : un démon par utilisateur, démarré à la demande, qui possède un pseudo-terminal par session (ConPTY sous Windows, pty Unix par `posix_spawn` ailleurs) et s'arrête seul 30 s sans session ni client. Communication par socket de domaine Unix (droits 0600), trames préfixées par leur longueur, messages JSON versionnés ; journal dans `~/.cache/semaphore/host.log`.
+- Backend natif (`NativeSessionBackend`) : liste, création, écriture, redimensionnement, renommage, déplacement, relance (une session terminée reste listée), fermeture, attache. Fermer une session tue aussi ses petits-enfants (job object sous Windows, groupe de processus sous Unix).
+- Choix du backend : variable `SEM_BACKEND` (`tmux` ou `native`), sinon préférence enregistrée par la nouvelle commande `sem backend [tmux|native|auto]`, sinon Windows : natif, ailleurs : tmux. Le backend natif est aussi utilisable sous macOS et Linux.
+- Attache dans le terminal courant (mode brut, relais entrée/sortie, redimensionnement, redessin forcé à l'attache) avec le préfixe `Ctrl+b` : `0` tableau de bord, `n`/`p` session suivante/précédente, `d` quitter en laissant tout tourner, `Ctrl+b Ctrl+b` envoie un vrai `Ctrl+b`. Les modes laissés par un programme (souris, collage entre crochets, écran alternatif, curseur) sont réinitialisés au retour. Une session terminée ou reprise par un autre terminal ramène au tableau de bord avec un message.
 - Socle Windows (lot W1 du plan `docs/plan-windows.md`) : `ls`, `show`, `usage`, `agents` et `statusline` fonctionnent sans tmux ni hôte de sessions. `sem` sans argument affiche un message clair au lieu du tableau de bord, et les actions (`new`, `go`, `send`…) échouent avec un message explicite en attendant l'hôte de sessions (lot W2).
 - Abstraction `ISessionBackend` (lister, créer, écrire une ligne, renommer, fermer, aller à, détacher) : l'implémentation tmux est conservée (`TmuxSessionBackend`), `UnavailableSessionBackend` est choisi sous Windows.
 - Table des processus Windows (`WindowsProcessTable`, toolhelp32) : pid, pid parent, exécutable et date de démarrage, lue à la demande.
@@ -13,7 +18,8 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), ver
 - CI : job `qualite-windows` (runner Windows partagé GitLab) qui compile sans avertissement et exécute les tests.
 
 ### Modifié
-- `sem statusline --install` met le chemin de `sem` entre guillemets s'il contient des espaces.
+- `sem statusline --install` : sous Windows, le chemin de `sem.exe` est écrit avec des barres obliques et sans guillemets quand il n'a pas d'espace (valable sous Git Bash comme sous PowerShell) ; entre guillemets s'il en contient.
+- Les préférences (`prefs.json`) conservent la densité et le backend quand l'un des deux change.
 - Tests rendus portables (chemins par `Path.Combine`, dossiers temporaires) ; les cas propres à Unix ou à Windows sont marqués `UnixFact` / `WindowsFact`.
 
 ## [0.7.0] - 2026-11-26

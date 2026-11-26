@@ -161,7 +161,7 @@ qualite-windows:
 
       # Les tests échouent sans interrompre le script : la conversion JUnit a lieu quand même.
       $global:LASTEXITCODE = 0
-      dotnet test --no-build --logger "trx;LogFileName=resultats.trx" --results-directory TestResults
+      dotnet test --no-build --blame-hang-timeout 5m --logger "trx;LogFileName=resultats.trx" --results-directory TestResults
       $testsOk = $? -and $global:LASTEXITCODE -eq 0
 
       $trx = @(Get-ChildItem -Path TestResults -Filter *.trx -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })

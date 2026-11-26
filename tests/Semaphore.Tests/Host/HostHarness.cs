@@ -78,12 +78,21 @@ internal sealed class TextCollector
         }
     }
 
+    /// <summary>Texte reçu tel quel, séquences d'échappement rendues visibles (pour le diagnostic d'un échec, notamment sous ConPTY).</summary>
+    private string Diagnostic
+    {
+        get
+        {
+            lock (_lock) return _text.ToString().Replace("\u001b", "<ESC>").Replace("\r", "<CR>").Replace("\n", "<LF>");
+        }
+    }
+
     internal void WaitFor(string expected, TimeSpan? timeout = null)
     {
         var deadline = DateTime.UtcNow + (timeout ?? DefaultTimeout);
         while (!Text.Contains(expected, StringComparison.Ordinal))
         {
-            if (DateTime.UtcNow > deadline) Assert.Fail($"« {expected} » n'est pas apparu à temps. Reçu : {Text}");
+            if (DateTime.UtcNow > deadline) Assert.Fail($"« {expected} » n'est pas apparu à temps. Reçu : {Text} | brut : {Diagnostic}");
             Thread.Sleep(20);
         }
     }
@@ -95,7 +104,7 @@ internal sealed class TextCollector
         {
             lock (_lock)
                 if (_events.FirstOrDefault(e => e.Kind == kind) is { } found) return found;
-            if (DateTime.UtcNow > deadline) Assert.Fail($"Événement « {kind} » non reçu. Reçu : {Text}");
+            if (DateTime.UtcNow > deadline) Assert.Fail($"Événement « {kind} » non reçu. Reçu : {Text} | brut : {Diagnostic}");
             Thread.Sleep(20);
         }
     }

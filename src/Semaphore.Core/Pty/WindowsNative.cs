@@ -12,6 +12,8 @@ internal static class WindowsNative
     internal const uint ExtendedStartupInfoPresent = 0x00080000;
     internal const uint CreateUnicodeEnvironment = 0x00000400;
     internal const uint CreateNewProcessGroup = 0x00000200;
+    internal const uint CreateSuspended = 0x00000004;
+    internal const int StartfUseStdHandles = 0x00000100;
     internal const uint DetachedProcess = 0x00000008;
     internal const uint Infinite = 0xFFFFFFFF;
     internal static readonly IntPtr ProcThreadAttributePseudoConsole = (IntPtr)0x00020016;
@@ -96,6 +98,50 @@ internal static class WindowsNative
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool CloseHandle(IntPtr handle);
+
+    // --- job object : un par session, supprimé avec ses processus (KILL_ON_JOB_CLOSE).
+    private const int JobObjectExtendedLimitInformation = 9;
+    private const uint JobObjectLimitKillOnJobClose = 0x2000;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateJobObjectW(IntPtr attributes, string? name);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetInformationJobObject(IntPtr job, int infoClass, IntPtr info, uint length);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern uint ResumeThread(IntPtr thread);
+
+    /// <summary>Crée un job object qui tue tous ses processus à sa fermeture ; <see cref="IntPtr.Zero"/> si Windows le refuse (le job reste un renfort, jamais une condition).</summary>
+    internal static IntPtr CreateKillOnCloseJob()
+    {
+        var job = CreateJobObjectW(IntPtr.Zero, null);
+        if (job == IntPtr.Zero) return IntPtr.Zero;
+        // JOBOBJECT_EXTENDED_LIMIT_INFORMATION : 144 octets en 64 bits (112 en 32), LimitFlags au décalage 16 dans les deux cas.
+        var size = IntPtr.Size == 8 ? 144 : 112;
+        var info = Marshal.AllocHGlobal(size);
+        try
+        {
+            for (var i = 0; i < size; i++) Marshal.WriteByte(info, i, 0);
+            Marshal.WriteInt32(info, 16, unchecked((int)JobObjectLimitKillOnJobClose));
+            if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, info, (uint)size)) return job;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(info);
+        }
+        CloseHandle(job);
+        return IntPtr.Zero;
+    }
 
     internal static Coord ToCoord(int cols, int rows) => new() { X = (short)cols, Y = (short)rows };
 
