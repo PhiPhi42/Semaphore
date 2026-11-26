@@ -58,7 +58,7 @@ public class TmuxTests
         var call = Assert.Single(_runner.Calls);
         Assert.Equal(Bin, call.FileName);
         Assert.Equal(
-            ["list-panes", "-a", "-F", "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{pane_in_mode}\t#{pane_current_command}\t#{window_name}"],
+            ["list-panes", "-a", "-F", "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{pane_in_mode}\t#{pane_current_command}\t#{@sem-name}\t#{window_name}"],
             call.Args);
     }
 
@@ -92,7 +92,7 @@ public class TmuxTests
             "sem\tx\t100\t%2\tindex-invalide",
             "sem\t3\ty\t%3\tpid-invalide",
             "",
-            "sem\t4\t400\t%4\t0\tzsh\tnom\tavec\ttabulations");
+            "sem\t4\t400\t%4\t0\tzsh\t\tnom\tavec\ttabulations");
 
         var panes = Tmux.ParsePanes(output);
 

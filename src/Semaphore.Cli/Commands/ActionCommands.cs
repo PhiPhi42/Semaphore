@@ -66,7 +66,9 @@ public sealed class NewCommand : Command<NewSettings>
             Agent = s.Agent, PermissionMode = s.PermissionMode, Worktree = s.Worktree,
             From = s.From is null ? null : _catalog.Find(s.From)
         };
+        var trust = _actions.TrustWarning(s.Project);
         var target = _actions.CreateSession(request);
+        if (trust != null) AnsiConsole.MarkupLine($"[yellow]⚠ {Markup.Escape(trust)}[/]");
         AnsiConsole.MarkupLine($"[green]✓[/] Session lancée dans la fenêtre tmux [blue]{Markup.Escape(target)}[/].");
         if (!s.Background) _actions.GoToWindow(target);
         return 0;

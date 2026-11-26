@@ -21,6 +21,10 @@ public sealed class LsSettings : CommandSettings
     [CommandOption("--json")]
     [Description("Sortie JSON (pour scripts).")]
     public bool Json { get; init; }
+
+    [CommandOption("--all")]
+    [Description("Affiche aussi les sessions vides (hors tmux, inactives, 0 token).")]
+    public bool All { get; init; }
 }
 
 public sealed class LsCommand : Command<LsSettings>
@@ -38,7 +42,8 @@ public sealed class LsCommand : Command<LsSettings>
 
     public override int Execute(CommandContext context, LsSettings settings, CancellationToken cancellationToken)
     {
-        var sessions = _catalog.Load();
+        var all = _catalog.Load();
+        var sessions = SessionFilter.Visible(all, settings.All);
         if (settings.Json)
         {
             var dto = sessions.Select(s => new
@@ -53,8 +58,11 @@ public sealed class LsCommand : Command<LsSettings>
             return 0;
         }
 
-        if (Console.IsOutputRedirected) AnsiConsole.Profile.Width = 160; // sortie redirigée : pas de largeur de terminal
-        AnsiConsole.Write(SessionTable.Build(sessions, questionWidth: SessionTable.QuestionWidthFor(AnsiConsole.Profile.Width)));
+        var width = SessionTable.TerminalWidth();
+        if (Console.IsOutputRedirected) AnsiConsole.Profile.Width = width; // sortie redirigée : pas de largeur de terminal
+        AnsiConsole.Write(SessionTable.Build(sessions, width, showId: true));
+        if (all.Count > sessions.Count)
+            AnsiConsole.MarkupLine($"[grey]{all.Count - sessions.Count} session(s) vide(s) masquée(s) : --all pour les afficher.[/]");
         if (_catalog.Warning is { } warning) AnsiConsole.MarkupLine($"[yellow]⚠ {Fmt.Safe(warning)}[/]");
         return 0;
     }

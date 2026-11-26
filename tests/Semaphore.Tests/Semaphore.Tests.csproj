@@ -12,5 +12,6 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <ProjectReference Include="..\..\src\Semaphore.Core\Semaphore.Core.csproj" />
+    <ProjectReference Include="..\..\src\Semaphore.Cli\Semaphore.Cli.csproj" />
   </ItemGroup>
 </Project>

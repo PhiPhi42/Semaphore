@@ -17,6 +17,16 @@ public static class Fmt
         _ => n.ToString(Fr)
     };
 
+    /// <summary>Tokens sur 5 caractères au plus : « 950 », « 9,5k », « 143k », « 1,4M ».</summary>
+    public static string TokensShort(long n) => n switch
+    {
+        >= 10_000_000 => $"{n / 1_000_000}M",
+        >= 1_000_000 => (n / 1_000_000d).ToString("0.0", Fr) + "M",
+        >= 100_000 => $"{n / 1_000}k",
+        >= 1_000 => (n / 1_000d).ToString("0.0", Fr) + "k",
+        _ => n.ToString(Fr)
+    };
+
     public static string Duration(TimeSpan? d) => d switch
     {
         null => "-",
@@ -51,6 +61,20 @@ public static class Fmt
         if (s.ContextTokens <= 0) return "[grey]" + new string('░', width) + "   - [/]";
         return $"{Bar(s.ContextPercent, width)} {s.ContextPercent,3:0} %";
     }
+
+    /// <summary>Barre courte (5 cases) + pourcentage : 10 caractères.</summary>
+    public static string ContextCompact(SessionView s) =>
+        s.ContextTokens <= 0 ? "[grey]░░░░░   -[/]" : $"{Bar(s.ContextPercent, 5)} {s.ContextPercent,3:0}%";
+
+    public static string StateShort(SessionState state) => state switch
+    {
+        SessionState.Running => "[green]● en cours[/]",
+        SessionState.WaitingInput => "[yellow]◆ attend[/]",
+        _ => "[grey]○ inactive[/]"
+    };
+
+    /// <summary>Fenêtre tmux (<c>sem:2</c>) ou « — » hors tmux.</summary>
+    public static string PlaceShort(SessionView s) => s.TmuxTarget is { } t ? $"[blue]{Safe(t, 8)}[/]" : "[grey]—[/]";
 
     public static string State(SessionState state) => state switch
     {

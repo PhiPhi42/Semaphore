@@ -33,6 +33,8 @@ public sealed class DashboardCommand : Command
     private int _version;
     private DateTimeOffset _usageAt = DateTimeOffset.MinValue;
     private string? _selectedId;
+    private bool _showAll;   // afficher aussi les sessions vides (touche h)
+    private int _scrollTop;  // premier index visible (défilement qui suit la sélection)
 
     public DashboardCommand(
         SessionCatalog catalog, SessionActions actions, UsageIndex usage, DetailRenderer renderer,
@@ -53,7 +55,7 @@ public sealed class DashboardCommand : Command
         {
             AnsiConsole.MarkupLine("[yellow]Terminal non interactif : affichage statique (voir « sem ls »).[/]");
             AnsiConsole.Profile.Width = 160;
-            AnsiConsole.Write(SessionTable.Build(_catalog.Load()));
+            AnsiConsole.Write(SessionTable.Build(SessionFilter.Visible(_catalog.Load(), showAll: false), 160, showId: true));
             return 0;
         }
 
@@ -90,7 +92,7 @@ public sealed class DashboardCommand : Command
         var refresher = Task.Run(() => RefreshLoop(stop.Token), CancellationToken.None);
         try
         {
-            AnsiConsole.Live(Render()).AutoClear(false).Start(live =>
+            AnsiConsole.Live(Render()).AutoClear(false).Cropping(VerticalOverflowCropping.Bottom).Start(live =>
             {
                 var shownVersion = Volatile.Read(ref _version);
                 while (result == Key.None && !ct.IsCancellationRequested)
@@ -152,7 +154,8 @@ public sealed class DashboardCommand : Command
             {
                 _sessions = sessions;
                 if (report != null) _usageReport = report;
-                if (_selectedId == null || sessions.All(s => s.Id != _selectedId)) _selectedId = sessions.FirstOrDefault()?.Id;
+                var visible = SessionFilter.Visible(sessions, _showAll);
+                if (_selectedId == null || visible.All(s => s.Id != _selectedId)) _selectedId = visible.FirstOrDefault()?.Id;
                 _refreshError = null;
             }
         }
@@ -169,8 +172,18 @@ public sealed class DashboardCommand : Command
         int index;
         lock (_lock)
         {
-            sessions = _sessions;
+            sessions = SessionFilter.Visible(_sessions, _showAll);
             index = sessions.ToList().FindIndex(s => s.Id == _selectedId);
+        }
+        if (char.ToLowerInvariant(info.KeyChar) == 'h' && info.Key != ConsoleKey.Enter)
+        {
+            lock (_lock)
+            {
+                _showAll = !_showAll;
+                var visible = SessionFilter.Visible(_sessions, _showAll);
+                if (visible.All(s => s.Id != _selectedId)) _selectedId = visible.FirstOrDefault()?.Id;
+            }
+            return Key.None;
         }
         switch (info.Key)
         {
@@ -200,37 +213,57 @@ public sealed class DashboardCommand : Command
 
     private IRenderable Render()
     {
-        IReadOnlyList<SessionView> sessions;
+        IReadOnlyList<SessionView> all;
         UsageReport? usageReport;
         string? selectedId, error;
+        bool showAll;
         lock (_lock)
         {
-            sessions = _sessions;
+            all = _sessions;
             usageReport = _usageReport;
             selectedId = _selectedId;
             error = _refreshError;
+            showAll = _showAll;
         }
 
-        var width = Math.Max(60, Console.WindowWidth);
-        var questionWidth = SessionTable.QuestionWidthFor(width);
+        var width = Math.Max(40, Console.WindowWidth);
+        var height = Math.Max(8, Console.WindowHeight);
+        var wide = width >= 100;
+        var sessions = SessionFilter.Visible(all, showAll);
+        var hidden = all.Count - sessions.Count;
 
-        var header = new Markup(
-            $"[bold]Sémaphore[/]  [grey]{_time.GetLocalNow():HH:mm}[/]   " +
-            (usageReport is null ? "[grey]usage : -[/]" : DetailRenderer.UsageLine(usageReport)) +
-            "  [grey](tokens hors cache lu)[/]");
-
-        var lines = new List<IRenderable>
+        // Pied de page : chaque ligne est tronquée à la largeur du terminal (jamais de retour à la ligne automatique).
+        var footer = new List<IRenderable>();
+        var waiting = sessions.Where(s => s.State == SessionState.WaitingInput).Select(s => s.Name).ToList();
+        if (waiting.Count > 0)
+            footer.Add(new Markup($"[yellow]{Fmt.Safe("◆ " + string.Join(", ", waiting) + " : réponse attendue (s)", width - 1)}[/]"));
+        if (error != null)
+            footer.Add(new Markup($"[yellow]{Fmt.Safe("⚠ Rafraîchissement impossible (dernier état gardé) : " + error, width - 1)}[/]"));
+        if (_catalog.Warning is { } warning)
+            footer.Add(new Markup($"[yellow]{Fmt.Safe("⚠ " + warning, width - 1)}[/]"));
+        var hideHint = showAll ? "h masquer les vides" : hidden > 0 ? $"h vides (+{hidden})" : "h vides";
+        if (wide)
+            footer.Add(new Markup($"[grey]{Fmt.Safe($"↑↓ choisir  ⏎ basculer  n nouvelle  v détail  c /compact  x /clear  a agents  s envoyer  {hideHint}  q quitter", width - 1)}[/]"));
+        else
         {
-            header,
-            SessionTable.Build(sessions, selectedId, questionWidth)
-        };
+            footer.Add(new Markup($"[grey]{Fmt.Safe("↑↓ choisir  ⏎ basculer  n nouvelle  v détail  q quitter", width - 1)}[/]"));
+            footer.Add(new Markup($"[grey]{Fmt.Safe($"c /compact  x /clear  a agents  s envoyer  {hideHint}", width - 1)}[/]"));
+        }
 
-        foreach (var waiting in sessions.Where(s => s.State == SessionState.WaitingInput))
-            lines.Add(new Markup($"[yellow]◆ {Fmt.Safe(waiting.Name)} attend une réponse[/]  [grey]({waiting.Id}, touche s pour répondre)[/]"));
-        if (error != null) lines.Add(new Markup($"[yellow]⚠ Rafraîchissement impossible (dernier état conservé) : {Fmt.Safe(error, 120)}[/]"));
-        if (_catalog.Warning is { } warning) lines.Add(new Markup($"[yellow]⚠ {Fmt.Safe(warning)}[/]"));
+        // Lignes disponibles pour les sessions : hauteur - en-tête - titres de colonnes - pied de page - 1 de marge.
+        var rows = Math.Max(1, height - 1 - 1 - footer.Count - 1);
+        var index = sessions.ToList().FindIndex(s => s.Id == selectedId);
+        _scrollTop = SessionTable.ScrollTop(sessions.Count, index, rows, _scrollTop);
+        var page = sessions.Skip(_scrollTop).Take(rows).ToList();
 
-        lines.Add(new Markup("[grey]↑↓ choisir  ⏎ basculer  n nouvelle  v détail  c /compact  x /clear  a agents  s envoyer  q quitter[/]"));
+        var usage = usageReport is null
+            ? "[grey]usage : -[/]"
+            : wide ? DetailRenderer.UsageLine(usageReport) + "  [grey](hors cache lu)[/]" : DetailRenderer.UsageLineCompact(usageReport);
+        var position = sessions.Count > rows ? $"  [grey][[{_scrollTop + 1}-{_scrollTop + page.Count}/{sessions.Count}]][/]" : "";
+        var header = new Markup($"[bold]Sémaphore[/] [grey]{_time.GetLocalNow():HH:mm}[/]  {usage}{position}");
+
+        var lines = new List<IRenderable> { header, SessionTable.Build(page, width, selectedId) };
+        lines.AddRange(footer);
         return new Rows(lines);
     }
 
@@ -332,6 +365,8 @@ public sealed class DashboardCommand : Command
         if (project == other) project = AnsiConsole.Ask<string>("Chemin du dossier :");
 
         var dir = _actions.ResolveProjectDirectory(project);
+        if (_actions.TrustWarning(dir) is { } trust)
+            AnsiConsole.MarkupLine($"[yellow]⚠ {Markup.Escape(trust)}[/]");
         var name = AnsiConsole.Prompt(new TextPrompt<string>("Nom (vide = automatique)").AllowEmpty());
         var model = Choose("Modèle", [none, "opus", "sonnet", "haiku"], none);
         var effort = Choose("Effort", [none, .. SessionActions.Efforts], none);

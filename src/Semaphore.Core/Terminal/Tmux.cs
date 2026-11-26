@@ -4,7 +4,7 @@ using Semaphore.Core.Processes;
 
 public sealed record TmuxPane(
     string Session, int WindowIndex, string WindowName, string PaneId, int PanePid,
-    string? CurrentCommand = null, bool InMode = false)
+    string? CurrentCommand = null, bool InMode = false, string? SemName = null)
 {
     /// <summary>Cible de fenêtre au format tmux (<c>session:index</c>).</summary>
     public string WindowTarget => $"{Session}:{WindowIndex}";
@@ -34,11 +34,14 @@ public interface ITmux
 
     /// <summary>Bascule le client tmux courant (si <see cref="InsideTmux"/>) ou s'attache à la fenêtre.</summary>
     void Go(string windowTarget);
+
+    /// <summary>Définit une option utilisateur de la fenêtre (<c>@sem-name</c>…).</summary>
+    void SetWindowOption(string windowTarget, string option, string value);
 }
 
 public sealed class Tmux : ITmux
 {
-    private const string ListFormat = "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{pane_in_mode}\t#{pane_current_command}\t#{window_name}";
+    private const string ListFormat = "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{pane_in_mode}\t#{pane_current_command}\t#{@sem-name}\t#{window_name}";
     private const string TargetFormat = "#{session_name}:#{window_index}";
 
     private readonly IProcessRunner _runner;
@@ -71,14 +74,24 @@ public sealed class Tmux : ITmux
         var panes = new List<TmuxPane>();
         foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
-            var parts = line.TrimEnd('\r').Split('\t', 7);
+            var parts = line.TrimEnd('\r').Split('\t', 8);
             if (parts.Length < 5 || !int.TryParse(parts[1], out var index) || !int.TryParse(parts[2], out var pid)) continue;
-            if (parts.Length >= 7) // session, index, pid, pane_id, in_mode, commande, nom de fenêtre
+            if (parts.Length >= 8) // session, index, pid, pane_id, in_mode, commande, @sem-name, nom de fenêtre
+                panes.Add(new TmuxPane(parts[0], index, parts[7], parts[3], pid, parts[5], parts[4] == "1", NullIfEmpty(parts[6])));
+            else if (parts.Length == 7) // session, index, pid, pane_id, in_mode, commande, nom de fenêtre
                 panes.Add(new TmuxPane(parts[0], index, parts[6], parts[3], pid, parts[5], parts[4] == "1"));
             else // ancien format : session, index, pid, pane_id, nom de fenêtre
                 panes.Add(new TmuxPane(parts[0], index, parts[4], parts[3], pid));
         }
         return panes;
+    }
+
+    private static string? NullIfEmpty(string s) => string.IsNullOrWhiteSpace(s) ? null : s;
+
+    public void SetWindowOption(string windowTarget, string option, string value)
+    {
+        var result = _runner.Run(Binary, ["set-option", "-w", "-t", windowTarget, option, TextSanitizer.StripControl(value)]);
+        if (!result.Success) throw new SemException($"tmux : échec de l'enregistrement de {option} ({FirstLine(result.StdErr)}).");
     }
 
     public bool HasSession(string session) =>

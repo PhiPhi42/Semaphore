@@ -30,6 +30,7 @@ public sealed class SessionActions
     private readonly SemOptions _options;
     private readonly Func<string?> _locateClaude;
     private readonly IProcessTable? _processes;
+    private readonly TrustChecker? _trust;
 
     private static readonly HashSet<string> Shells = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -37,13 +38,20 @@ public sealed class SessionActions
     };
 
     /// <param name="processes">Si fourni, permet de revérifier avant chaque envoi que le panneau héberge bien le processus claude.</param>
-    public SessionActions(ITmux tmux, SemOptions options, Func<string?>? locateClaude = null, IProcessTable? processes = null)
+    public SessionActions(ITmux tmux, SemOptions options, Func<string?>? locateClaude = null, IProcessTable? processes = null, TrustChecker? trust = null)
     {
         _tmux = tmux;
         _options = options;
         _locateClaude = locateClaude ?? (() => ExecutableLocator.Find("claude"));
         _processes = processes;
+        _trust = trust;
     }
+
+    /// <summary>
+    /// Avertissement à afficher avant de lancer une session dans ce dossier s'il n'est pas encore approuvé
+    /// (Claude posera sa question de confiance : l'utilisateur doit y répondre lui-même). Jamais validé automatiquement.
+    /// </summary>
+    public string? TrustWarning(string project) => _trust?.WarningFor(ResolveProjectDirectory(project));
 
     /// <summary>Résout un nom de projet ou un chemin en dossier existant.</summary>
     public string ResolveProjectDirectory(string project)
@@ -116,7 +124,7 @@ public sealed class SessionActions
         var claude = _locateClaude() ?? throw new SemException("claude est introuvable dans le PATH.");
         var slug = Slug.ForDirectory(dir);
         if (!string.IsNullOrWhiteSpace(request.Worktree)) slug = Slug.Of($"{slug}-{request.Worktree}");
-        return OpenWindow(slug, dir, [claude, .. claudeArgs]);
+        return OpenWindow(slug, dir, [claude, .. claudeArgs], request.Name);
     }
 
     /// <summary>Renvoie la cible tmux de la session ; l'ouvre dans une nouvelle fenêtre si elle n'est pas dans tmux.</summary>
@@ -144,7 +152,7 @@ public sealed class SessionActions
         var dir = session.Cwd is { } cwd && Directory.Exists(cwd)
             ? cwd
             : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        return OpenWindow(Slug.ForDirectory(session.Cwd), dir, command);
+        return OpenWindow(Slug.ForDirectory(session.Cwd), dir, command, session.Name);
     }
 
     /// <summary>Bascule le terminal sur la session (la rouvre dans tmux au besoin).</summary>
@@ -194,10 +202,13 @@ public sealed class SessionActions
         return pane;
     }
 
-    private string OpenWindow(string slug, string dir, IReadOnlyList<string> command)
+    private string OpenWindow(string slug, string dir, IReadOnlyList<string> command, string? semName)
     {
         var existing = _tmux.ListPanes().Where(p => p.Session == _options.TmuxSession).Select(p => p.WindowName);
         var name = Slug.Unique(slug, existing);
-        return _tmux.CreateWindow(_options.TmuxSession, name, dir, command);
+        var target = _tmux.CreateWindow(_options.TmuxSession, name, dir, command);
+        // Nom voulu, mémorisé dans la fenêtre : Claude Code peut enregistrer un autre nom (agent par défaut).
+        if (!string.IsNullOrWhiteSpace(semName)) _tmux.SetWindowOption(target, "@sem-name", semName.Trim());
+        return target;
     }
 }

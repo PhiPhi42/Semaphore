@@ -130,7 +130,8 @@ public sealed class SessionCatalog
     {
         var cwd = file?.Cwd ?? agent?.Cwd;
         var kind = file?.Kind ?? agent?.Kind;
-        var name = FirstNonEmpty(file?.Name, agent?.Name) ?? Slug.ForDirectory(cwd);
+        // Dans tmux, le nom choisi à la création (@sem-name) prime : Claude Code peut le remplacer (agent par défaut).
+        var name = FirstNonEmpty(pane?.SemName, file?.Name, agent?.Name) ?? Slug.ForDirectory(cwd);
 
         return new SessionView
         {

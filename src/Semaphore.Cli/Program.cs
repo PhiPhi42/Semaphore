@@ -27,6 +27,7 @@ services.AddSingleton<TranscriptLocator>();
 services.AddSingleton<TranscriptCache>();
 services.AddSingleton<SubagentReader>();
 services.AddSingleton<SessionCatalog>();
+services.AddSingleton<TrustChecker>();
 services.AddSingleton<SessionActions>();
 services.AddSingleton(sp => new UsageIndex(sp.GetRequiredService<ClaudePaths>(), sp.GetRequiredService<TimeProvider>(), ClaudePaths.DefaultCacheDir()));
 services.AddSingleton<DetailRenderer>();
@@ -35,7 +36,7 @@ var app = new CommandApp<DashboardCommand>(new TypeRegistrar(services));
 app.Configure(config =>
 {
     config.SetApplicationName("sem");
-    config.SetApplicationVersion("0.1.0");
+    config.SetApplicationVersion("0.2.0");
     config.AddCommand<LsCommand>("ls").WithDescription("Liste les sessions Claude Code.");
     config.AddCommand<ShowCommand>("show").WithDescription("Détail d'une session : questions, contexte, tokens par tour, agents.");
     config.AddCommand<AgentsCommand>("agents").WithDescription("Sous-agents d'une session.");

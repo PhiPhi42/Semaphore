@@ -1,0 +1,49 @@
+using System.Text.Json;
+
+namespace Semaphore.Core.Sessions;
+
+/// <summary>
+/// Dit si Claude Code a déjà reçu la confiance de l'utilisateur pour un dossier (champ
+/// <c>projects[&lt;dossier&gt;].hasTrustDialogAccepted</c> de <c>~/.claude.json</c>, hérité des dossiers parents).
+/// Sémaphore ne valide jamais cette confiance à la place de l'utilisateur.
+/// </summary>
+public sealed class TrustChecker
+{
+    public const string Warning =
+        "Claude va demander si vous faites confiance à ce dossier : basculez sur la session pour répondre.";
+
+    private readonly string _configFile;
+
+    public TrustChecker(ClaudePaths paths) => _configFile = paths.GlobalConfigFile;
+
+    /// <summary>Vrai/faux, ou null si la configuration est illisible (on ne peut pas conclure : pas d'avertissement).</summary>
+    public bool? IsTrusted(string directory)
+    {
+        try
+        {
+            if (!File.Exists(_configFile)) return false;
+            using var doc = JsonDocument.Parse(File.ReadAllBytes(_configFile));
+            if (!doc.RootElement.TryGetProperty("projects", out var projects) || projects.ValueKind != JsonValueKind.Object) return false;
+
+            // Claude considère un dossier comme approuvé si lui ou l'un de ses parents l'est.
+            var dir = Path.GetFullPath(directory).TrimEnd('/');
+            while (!string.IsNullOrEmpty(dir))
+            {
+                if (projects.TryGetProperty(dir, out var project)
+                    && project.ValueKind == JsonValueKind.Object
+                    && project.TryGetProperty("hasTrustDialogAccepted", out var accepted)
+                    && accepted.ValueKind == JsonValueKind.True)
+                    return true;
+                dir = Path.GetDirectoryName(dir) is { Length: > 1 } parent ? parent : "";
+            }
+            return false;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Message d'avertissement si le dossier n'est pas approuvé, sinon null.</summary>
+    public string? WarningFor(string directory) => IsTrusted(directory) == false ? Warning : null;
+}

@@ -160,6 +160,8 @@ public sealed class FakeTmux : ITmux
         if (clearInputFirst) SentWithClear.Add((paneId, text));
     }
     public void Go(string windowTarget) => GoTargets.Add(windowTarget);
+    public List<(string Target, string Option, string Value)> WindowOptions { get; } = [];
+    public void SetWindowOption(string windowTarget, string option, string value) => WindowOptions.Add((windowTarget, option, value));
 }
 
 public sealed class FakeProcessTable : IProcessTable

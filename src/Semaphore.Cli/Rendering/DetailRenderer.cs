@@ -152,6 +152,10 @@ public sealed class DetailRenderer
             table);
     }
 
+    /// <summary>Version courte (terminal étroit).</summary>
+    public static string UsageLineCompact(UsageReport r) =>
+        $"5h [bold]{Fmt.TokensShort(r.Last5Hours.Total.Fresh)}[/]  jour [bold]{Fmt.TokensShort(r.Today.Total.Fresh)}[/]  sem [bold]{Fmt.TokensShort(r.Last7Days.Total.Fresh)}[/]";
+
     /// <summary>Résumé d'une ligne pour l'en-tête du tableau de bord (tokens frais : hors relectures de cache).</summary>
     public static string UsageLine(UsageReport r) =>
         $"5 h : [bold]{Fmt.Tokens(r.Last5Hours.Total.Fresh)}[/]  jour : [bold]{Fmt.Tokens(r.Today.Total.Fresh)}[/]  semaine : [bold]{Fmt.Tokens(r.Last7Days.Total.Fresh)}[/]";
