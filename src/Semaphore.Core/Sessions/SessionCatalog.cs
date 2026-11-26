@@ -37,7 +37,7 @@ public sealed class SessionCatalog
     public IReadOnlyList<SessionView> Load()
     {
         var agents = new Dictionary<string, AgentEntry>(StringComparer.OrdinalIgnoreCase);
-        foreach (var agent in _agents.List()) agents[agent.SessionId] = agent; // doublon : le dernier gagne
+        foreach (var agent in _agents.List(includeAll: true)) agents[agent.SessionId] = agent; // doublon : le dernier gagne
 
         return LoadCore(agents)
             .Select(v => Enrich(v, agents.GetValueOrDefault(v.SessionId)))
@@ -102,11 +102,15 @@ public sealed class SessionCatalog
         {
             if (!handled.Add(agent.SessionId)) continue;
             var isAlive = agent.Pid is { } pid && tree.Exists(pid);
-            views.Add(Build(agent.SessionId, null, agent, isAlive, isAlive ? FindPane(tree, panesByPid, livePids, agent.Pid!.Value) : null));
+            var view = Build(agent.SessionId, null, agent, isAlive, isAlive ? FindPane(tree, panesByPid, livePids, agent.Pid!.Value) : null);
+            // Session en arrière-plan arrêtée (plus de processus, état « done ») : terminée, rouvrable avec claude attach.
+            if (!isAlive && view.State == SessionState.Idle) view = view with { State = SessionState.Finished };
+            views.Add(view);
         }
 
         return views
-            .OrderBy(v => v.InTmux ? 0 : 1)
+            .OrderBy(v => v.State == SessionState.Finished ? 1 : 0) // les terminées après les sessions vivantes
+            .ThenBy(v => v.InTmux ? 0 : 1)
             .ThenBy(v => v.TmuxTarget, StringComparer.Ordinal)
             .ThenByDescending(v => v.UpdatedAt ?? v.StartedAt)
             .ToList();
@@ -139,6 +143,7 @@ public sealed class SessionCatalog
             SessionId = sessionId,
             JobId = FirstNonEmpty(agent?.Id, file?.JobId),
             ProcStart = file?.ProcStart,
+            NameSource = file?.NameSource,
             Name = name,
             Cwd = cwd,
             Kind = kind,
@@ -170,7 +175,7 @@ public sealed class SessionCatalog
         return view with
         {
             JobId = view.JobId ?? agent?.Id,
-            State = agent?.State != null ? SessionStateMapper.Map(agent.State, agent.Status) : view.State,
+            State = view.State != SessionState.Finished && agent?.State != null ? SessionStateMapper.Map(agent.State, agent.Status) : view.State,
             Model = stats?.Model,
             ContextTokens = context,
             ContextMax = _options.ContextMaxFor(stats?.Model, context),

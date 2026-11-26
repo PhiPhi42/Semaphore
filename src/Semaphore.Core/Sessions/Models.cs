@@ -6,7 +6,10 @@ public enum SessionState
 {
     Running,
     WaitingInput,
-    Idle
+    Idle,
+
+    /// <summary>Session en arrière-plan arrêtée (connue de <c>claude agents --all</c>, sans processus) ; on la rouvre avec <c>claude attach</c>.</summary>
+    Finished
 }
 
 /// <summary>Contenu de <c>~/.claude/sessions/&lt;pid&gt;.json</c>.</summary>
@@ -20,7 +23,8 @@ public sealed record SessionFile(
     DateTimeOffset? StartedAt,
     DateTimeOffset? UpdatedAt,
     string? ProcStart = null,
-    string? JobId = null);
+    string? JobId = null,
+    string? NameSource = null);
 
 /// <summary>Entrée de <c>claude agents --json</c>.</summary>
 public sealed record AgentEntry(
@@ -46,6 +50,9 @@ public sealed record SessionView
 
     /// <summary>Date de démarrage du processus telle qu'écrite dans le fichier de session (détecte un pid réutilisé).</summary>
     public string? ProcStart { get; init; }
+
+    /// <summary>Origine du nom (<c>user</c>, <c>peer</c>, <c>derived</c>…) : un nom « derived » est un nom automatique.</summary>
+    public string? NameSource { get; init; }
 
     public required string Name { get; init; }
     public string? Cwd { get; init; }

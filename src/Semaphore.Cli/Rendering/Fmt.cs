@@ -70,6 +70,7 @@ public static class Fmt
     {
         SessionState.Running => "[green]● en cours[/]",
         SessionState.WaitingInput => "[yellow]◆ attend[/]",
+        SessionState.Finished => "[grey]✓ terminée[/]",
         _ => "[grey]○ inactive[/]"
     };
 
@@ -80,6 +81,7 @@ public static class Fmt
     {
         SessionState.Running => "[green]● en cours[/]",
         SessionState.WaitingInput => "[yellow]◆ attend une réponse[/]",
+        SessionState.Finished => "[grey]✓ terminée[/]",
         _ => "[grey]○ inactive[/]"
     };
 

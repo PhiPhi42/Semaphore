@@ -54,7 +54,8 @@ public sealed class SessionFileReader
             FromMillis(TranscriptParser.GetLong(root, "startedAt")),
             FromMillis(TranscriptParser.GetLong(root, "updatedAt")),
             TranscriptParser.GetString(root, "procStart"),
-            TranscriptParser.GetString(root, "jobId"));
+            TranscriptParser.GetString(root, "jobId"),
+            TranscriptParser.GetString(root, "nameSource"));
     }
 
     private static DateTimeOffset? FromMillis(long ms) => ms > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null;
@@ -67,8 +68,14 @@ public sealed class AgentsClient
     private readonly TimeProvider _time;
     private readonly TimeSpan _ttl;
     private readonly Func<string?> _locate;
-    private IReadOnlyList<AgentEntry> _cached = [];
-    private DateTimeOffset _cachedAt = DateTimeOffset.MinValue;
+    private sealed class Cache
+    {
+        public IReadOnlyList<AgentEntry> Items = [];
+        public DateTimeOffset At = DateTimeOffset.MinValue;
+    }
+
+    private readonly Cache _plain = new();
+    private readonly Cache _all = new();
 
     public AgentsClient(IProcessRunner runner, TimeProvider time, SemOptions options, Func<string?>? locate = null)
     {
@@ -81,34 +88,40 @@ public sealed class AgentsClient
     /// <summary>Dernière erreur rencontrée (affichable), null si tout va bien.</summary>
     public string? LastError { get; private set; }
 
-    public IReadOnlyList<AgentEntry> List()
+    /// <summary>
+    /// Sessions connues de claude. Avec <paramref name="includeAll"/> (<c>--all</c>), les sessions en arrière-plan arrêtées
+    /// sont incluses. Chaque variante a son cache ; un échec garde le dernier bon résultat.
+    /// </summary>
+    public IReadOnlyList<AgentEntry> List(bool includeAll = false)
     {
+        var cache = includeAll ? _all : _plain;
         var now = _time.GetUtcNow();
-        if (now - _cachedAt < _ttl) return _cached;
+        if (now - cache.At < _ttl) return cache.Items;
 
-        _cachedAt = now;
+        cache.At = now;
         var claude = _locate();
         if (claude is null)
         {
             LastError = "claude introuvable dans le PATH.";
-            return _cached;
+            return cache.Items;
         }
-        var result = _runner.Run(claude, ["agents", "--json"], timeout: TimeSpan.FromSeconds(15));
+        IReadOnlyList<string> args = includeAll ? ["agents", "--json", "--all"] : ["agents", "--json"];
+        var result = _runner.Run(claude, args, timeout: TimeSpan.FromSeconds(15));
         if (!result.Success)
         {
             LastError = $"claude agents a échoué : {result.StdErr.Trim()}";
-            return _cached; // on garde le dernier bon résultat
+            return cache.Items; // on garde le dernier bon résultat
         }
         try
         {
             var parsed = ParseAgents(result.StdOut);
             LastError = null;
-            return _cached = parsed;
+            return cache.Items = parsed;
         }
         catch (JsonException ex)
         {
             LastError = $"Réponse de claude agents illisible : {ex.Message}";
-            return _cached;
+            return cache.Items;
         }
     }
 

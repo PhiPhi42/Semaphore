@@ -134,9 +134,10 @@ public sealed class SessionActions
 
         var claude = _locateClaude() ?? throw new SemException("claude est introuvable dans le PATH.");
         List<string> command;
-        if (session.Alive && session.IsBackground)
+        if (session.IsBackground && (session.Alive || session.State == SessionState.Finished || session.JobId != null))
         {
-            command = [claude, "attach", session.JobId ?? session.Id]; // claude attach attend l'id de job (celui de claude agents)
+            // Session en arrière-plan, vivante ou arrêtée : « claude attach » la rouvre. Il attend l'id de job (celui de claude agents).
+            command = [claude, "attach", session.JobId ?? session.Id];
         }
         else if (session.Alive)
         {
@@ -174,6 +175,8 @@ public sealed class SessionActions
     private void Deliver(SessionView session, string text, bool allowWaiting, bool clearInputFirst)
     {
         if (string.IsNullOrWhiteSpace(text)) throw new SemException("Le message est vide.");
+        if (session.State == SessionState.Finished)
+            throw new SemException($"« {session.Name} » est terminée : rouvre-la d'abord avec « sem go {session.Id} » avant de lui écrire.");
         if (session.TmuxPaneId is null)
             throw new SemException($"« {session.Name} » n'est pas dans tmux : impossible de lui écrire. Ouvre-la d'abord avec « sem go {session.Id} ».");
         if (session.State == SessionState.WaitingInput && !allowWaiting)
