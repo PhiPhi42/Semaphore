@@ -6,7 +6,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>sem</ToolCommandName>
     <PackageId>Semaphore.Tool</PackageId>
-    <Description>Sémaphore : console de gestion des sessions Claude Code dans tmux.</Description>
+    <Description>Sémaphore : console de gestion des sessions Claude Code (tmux ou hôte de sessions natif, macOS, Linux et Windows).</Description>
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>

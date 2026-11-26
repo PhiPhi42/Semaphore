@@ -1,6 +1,6 @@
 # Sémaphore
 
-`sem` est un outil console .NET 10 qui pilote vos sessions Claude Code dans tmux : un tableau de bord unique pour voir ce que fait chaque session, l'ouvrir, lui écrire, la compacter, la vider ou la fermer.
+`sem` est un outil console .NET 10 qui pilote vos sessions Claude Code, dans tmux (défaut sous macOS et Linux) ou dans son propre hôte de sessions (backend natif, défaut sous Windows) : un tableau de bord unique pour voir ce que fait chaque session, l'ouvrir, lui écrire, la compacter, la vider ou la fermer.
 
 ```
 Sémaphore 0.7.0                                                                21:06
@@ -89,6 +89,11 @@ sem backend tmux     # retour à tmux ; sem backend auto : défaut de la platefo
 
 Les sessions déjà ouvertes dans l'un des deux backends y restent. Avec le backend natif, le tableau de bord tourne dans votre terminal (pas de session tmux `sem`), les raccourcis sont ceux du tableau ci-dessus, et le journal de l'hôte est `~/.cache/semaphore/host.log`.
 
+- sem passe en écran alternatif tant qu'il tourne : à la sortie (`Ctrl+b d` ou `q`), l'écran de votre shell réapparaît, comme avec tmux.
+- Les sessions survivent à la fermeture du terminal ; un redémarrage de la machine les arrête.
+- Remote Control (`remoteControlAtStartup`) s'applique aussi aux sessions hébergées par le backend natif (vérifié sous macOS).
+- Les envois (`send`, `compact`, `clear`) et `close` écrivent directement dans le pseudo-terminal de la session.
+
 ## Usage du forfait (facultatif)
 
 Claude Code n'expose les limites de votre forfait que par son script de ligne d'état. Pour les afficher dans sem :
@@ -101,7 +106,7 @@ La commande affiche le bloc `statusLine` à ajouter à `~/.claude/settings.json`
 
 ## Utilisation
 
-`sem` ouvre le poste de pilotage : il crée au besoin la session tmux `sem` avec le tableau de bord en fenêtre 0 (jamais plus d'un), puis s'y rattache. Chaque session Claude est une fenêtre suivante.
+Avec le backend natif, `sem` ouvre le tableau de bord directement dans votre terminal (voir [Backend natif](#backend-natif-macos-et-linux-facultatif)). Avec tmux, `sem` ouvre le poste de pilotage : il crée au besoin la session tmux `sem` avec le tableau de bord en fenêtre 0 (jamais plus d'un), puis s'y rattache. Chaque session Claude est une fenêtre suivante.
 
 ### Tableau de bord
 
@@ -152,7 +157,7 @@ La souris n'est activée que pour la session tmux `sem`.
 | `sem show <s>` | questions, contexte, tokens par tour, agents | `sem show cymanage` |
 | `sem agents <s> [--full]` | sous-agents : type, consigne, outils, tokens, durée, rapport | `sem agents cymanage --full` |
 | `sem usage` | tokens sur 5 h / jour / 7 jours par modèle, forfait, modèles et agents les plus utilisés | `sem usage` |
-| `sem new <projet\|chemin> [options]` | nouvelle session dans une fenêtre tmux | `sem new quorum -n "Correctif" --model sonnet --effort high` |
+| `sem new <projet\|chemin> [options]` | nouvelle session (fenêtre tmux ou hôte natif) | `sem new quorum -n "Correctif" --model sonnet --effort high` |
 | `sem go <s>` | ouvre la fenêtre de la session (la rouvre si besoin) | `sem go cymanage` |
 | `sem send <s> "texte"` | envoie un message à la session | `sem send cymanage "lance les tests"` |
 | `sem compact <s> [instructions]` | envoie `/compact` | `sem compact cymanage "garde le plan"` |
@@ -164,7 +169,7 @@ La souris n'est activée que pour la session tmux `sem`.
 
 Options de `sem new` : `-n` (nom), `-m` (message initial), `--model`, `--effort`, `--agent`, `--permission-mode`, `--worktree`, `--from <s>` (reprise d'une session), `--bg` (session en arrière-plan).
 
-Les envois (`send`, `compact`, `clear`) ne fonctionnent que pour une session lancée dans tmux ; ils sont refusés si le panneau a changé, et `--yes` confirme quand la session attend une réponse. `sem close` arrête proprement la session (conversation conservée pour une session en arrière-plan) et refuse hors tmux : aucun signal n'est jamais envoyé.
+Les envois (`send`, `compact`, `clear`) ne fonctionnent que pour une session lancée par sem (tmux ou backend natif) ; ils sont refusés si le panneau a changé, et `--yes` confirme quand la session attend une réponse. `sem close` arrête proprement la session (conversation conservée pour une session en arrière-plan) et refuse pour une session lancée hors de sem : aucun signal n'est jamais envoyé.
 
 Variables d'environnement : `SEM_BACKEND` (`tmux` ou `native`), `SEM_TMUX_SESSION` (défaut `sem`), `SEM_PROJECTS` (défaut `~/Projects`), `SEM_CONTEXT_MAX` / `SEM_CONTEXT_MAX_1M` (tailles de contexte, 200 000 / 1 000 000), `SEM_CONTEXT_1M_MODELS` (modèles à contexte 1 M).
 
@@ -184,9 +189,10 @@ Pour publier : monter la version, ajouter la section `## [X.Y.Z]` au `CHANGELOG.
 ## Développement
 
 ```
-src/Semaphore.Core   lecture des sessions et transcriptions, index d'usage, intégration tmux
-src/Semaphore.Cli    outil `sem` : tableau de bord et commandes
-tests/               tests xUnit
+src/Semaphore.Core   lecture des sessions et transcriptions, index d'usage, intégration tmux,
+                     hôte natif (Host/), pseudo-terminaux ConPTY et Unix (Pty/), attache (Terminal/)
+src/Semaphore.Cli    outil `sem` : tableau de bord et commandes (dont `sem host`, cachée)
+tests/               tests xUnit ; Semaphore.TestChild : faux programme console des tests de l'hôte
 ```
 
 ```bash

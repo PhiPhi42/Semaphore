@@ -70,7 +70,7 @@ app.Configure(config =>
     config.SetApplicationName("sem");
     config.SetApplicationVersion(AppInfo.Version);
     config.SetHelpProvider(new SemHelpProvider(config.Settings));
-    config.AddCommand<DashboardCommand>("dashboard").IsHidden().WithDescription("Tableau de bord (usage interne : fenêtre 0 de tmux).");
+    config.AddCommand<DashboardCommand>("dashboard").IsHidden().WithDescription("Tableau de bord (usage interne : fenêtre 0 de tmux, ou terminal courant en backend natif).");
     config.AddCommand<HostCommand>("host").IsHidden().WithDescription("Hôte de sessions natif (usage interne : démarré à la demande).");
     config.AddCommand<BackendCommand>("backend").WithDescription("Affiche ou choisit l'hébergement des sessions (tmux ou native).");
     config.AddCommand<StatusLineCommand>("statusline").WithDescription("Ligne d'état de Claude Code : enregistre les limites du forfait (--install : bloc à ajouter à settings.json).");
@@ -78,11 +78,11 @@ app.Configure(config =>
     config.AddCommand<ShowCommand>("show").WithDescription("Détail d'une session : questions, contexte, tokens par tour, agents.");
     config.AddCommand<AgentsCommand>("agents").WithDescription("Sous-agents d'une session.");
     config.AddCommand<UsageCommand>("usage").WithDescription("Usage global (5 h, jour, 7 jours) par modèle.");
-    config.AddCommand<NewCommand>("new").WithDescription("Lance une nouvelle session dans une fenêtre tmux.");
+    config.AddCommand<NewCommand>("new").WithDescription("Lance une nouvelle session (fenêtre tmux ou hôte natif).");
     config.AddCommand<GoCommand>("go").WithDescription("Bascule sur une session (la rouvre au besoin).");
-    config.AddCommand<SendCommand>("send").WithDescription("Envoie un message à une session tmux.");
+    config.AddCommand<SendCommand>("send").WithDescription("Envoie un message à une session lancée par sem.");
     config.AddCommand<CompactCommand>("compact").WithDescription("Envoie /compact à une session.");
-    config.AddCommand<CloseCommand>("close").WithDescription("Ferme une session (bg : claude stop ; tmux : /exit), avec confirmation.");
+    config.AddCommand<CloseCommand>("close").WithDescription("Ferme une session (bg : claude stop ; sinon : /exit), avec confirmation.");
     config.AddCommand<ClearCommand>("clear").WithDescription("Envoie /clear à une session (avec confirmation).");
 
     config.SetExceptionHandler((ex, _) =>
