@@ -2,7 +2,8 @@
 # Chaîne d'intégration et de livraison de Sémaphore (outil console « sem »).
 #
 #   qualité      → compilation sans avertissement, tests, rapport JUnit
-#                  (tous les push et toutes les merge requests)
+#                  (tous les push et toutes les merge requests), sous Linux
+#                  (« qualite ») et sous Windows (« qualite-windows »)
 #   publication  → paquet NuGet « Semaphore.Tool » dans le registre du projet
 #                  (branche par défaut uniquement, une seule fois par version)
 #   release      → Release GitLab « v<version> » avec notes et lien du paquet
@@ -87,6 +88,90 @@ qualite:
         --results-directory TestResults || statut=$?
       trx2junit TestResults/*.trx
       exit $statut
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - TestResults/
+    reports:
+      junit: TestResults/*.xml
+
+# Même contrôle sur un runner Windows partagé de GitLab : compilation sans
+# avertissement (dont les avertissements d'analyse de plateforme), puis tests,
+# avec leurs cas propres à Windows (« WindowsFact »). Pas d'image Docker : le
+# runner exécute PowerShell directement sur la machine.
+#
+#   - Le SDK .NET 10 n'est pas fourni par le runner : il est installé par le
+#     script officiel « dotnet-install.ps1 » (canal 10.0) dans .dotnet/, sous
+#     le dossier du projet, puis placé en tête du PATH. Les variables d'une ligne
+#     du script restent valables pour les suivantes (une seule session PowerShell).
+#   - PowerShell ne s'arrête pas seul sur l'échec d'un programme appelé dans
+#     un bloc « | » : les codes de retour sont donc testés explicitement (voir
+#     le commentaire de « before_script »). Pas de « $ErrorActionPreference =
+#     Stop » : sous PowerShell 5.1, un programme natif qui écrit sur stderr
+#     ferait échouer le job à tort.
+#   - Les résultats TRX sont convertis en JUnit comme dans le job « qualite ».
+#
+# « publication » ne dépend que de « qualite » : ce job n'est pas un préalable
+# à la publication, mais un échec bloque la merge request.
+qualite-windows:
+  stage: qualite
+  extends: .cache-nuget
+  tags:
+    - saas-windows-medium-amd64
+  interruptible: true
+  timeout: 20m
+  variables:
+    DOTNET_ROLL_FORWARD: "Major"
+  # Le SDK installé (.dotnet/) est mis en cache avec les paquets NuGet ; clé à part
+  # pour ne pas partager le cache du job Linux.
+  cache:
+    key:
+      prefix: nuget-windows
+    paths:
+      - .nuget/packages
+      - .dotnet
+  before_script:
+    - |
+      # Après chaque programme natif : « $global:LASTEXITCODE = 0 » avant l'appel (il vaut $null tant
+      # qu'aucun programme n'a tourné, et « exit $null » sortirait en succès), puis « $? » et le
+      # code de retour testés ensemble.
+      try {
+        Invoke-WebRequest -UseBasicParsing -Uri "https://dot.net/v1/dotnet-install.ps1" -OutFile "dotnet-install.ps1"
+      } catch {
+        Write-Host "Téléchargement de dotnet-install.ps1 impossible : $_"
+        exit 1
+      }
+      $global:LASTEXITCODE = 0
+      & ./dotnet-install.ps1 -Channel 10.0 -InstallDir "$env:CI_PROJECT_DIR/.dotnet"
+      if (-not $? -or $global:LASTEXITCODE -ne 0) { exit 1 }
+      $env:DOTNET_ROOT = "$env:CI_PROJECT_DIR/.dotnet"
+      $env:PATH = "$env:CI_PROJECT_DIR/.dotnet;$env:USERPROFILE/.dotnet/tools;$env:PATH"
+      $global:LASTEXITCODE = 0
+      dotnet --version
+      if (-not $? -or $global:LASTEXITCODE -ne 0) { exit 1 }
+      $global:LASTEXITCODE = 0
+      dotnet tool install --global trx2junit
+      if (-not $? -or $global:LASTEXITCODE -ne 0) { exit 1 }
+  script:
+    - |
+      $global:LASTEXITCODE = 0
+      dotnet build -warnaserror
+      if (-not $? -or $global:LASTEXITCODE -ne 0) { exit 1 }
+
+      # Les tests échouent sans interrompre le script : la conversion JUnit a lieu quand même.
+      $global:LASTEXITCODE = 0
+      dotnet test --no-build --logger "trx;LogFileName=resultats.trx" --results-directory TestResults
+      $testsOk = $? -and $global:LASTEXITCODE -eq 0
+
+      $trx = @(Get-ChildItem -Path TestResults -Filter *.trx -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+      if ($trx.Count -eq 0) { Write-Host "Aucun résultat TRX."; exit 1 }
+      $global:LASTEXITCODE = 0
+      trx2junit $trx
+      $junitOk = $? -and $global:LASTEXITCODE -eq 0
+
+      if (-not $testsOk -or -not $junitOk) { exit 1 }
+      exit 0
   artifacts:
     when: always
     expire_in: 1 week

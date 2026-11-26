@@ -310,11 +310,40 @@ public class ExecutableLocatorTests
     [Fact]
     public void Cherche_dans_le_path_dans_l_ordre_puis_dans_les_dossiers_de_repli()
     {
-        var existing = new HashSet<string> { "/b/claude", "/repli/claude" };
+        var a = Path.Combine(Path.GetTempPath(), "a");
+        var b = Path.Combine(Path.GetTempPath(), "b");
+        var repli = Path.Combine(Path.GetTempPath(), "repli");
+        var existing = new HashSet<string> { Path.Combine(b, "claude"), Path.Combine(repli, "claude") };
+        var path = a + Path.PathSeparator + b;
 
-        Assert.Equal("/b/claude", ExecutableLocator.Find("claude", "/a:/b", ["/repli"], existing.Contains));
-        Assert.Equal("/repli/claude", ExecutableLocator.Find("claude", "/a", ["/repli"], existing.Contains));
-        Assert.Null(ExecutableLocator.Find("claude", "/a", ["/z"], existing.Contains));
-        Assert.Null(ExecutableLocator.Find("claude", "", [], _ => false));
+        Assert.Equal(Path.Combine(b, "claude"), ExecutableLocator.Find("claude", path, [repli], existing.Contains, extensions: []));
+        Assert.Equal(Path.Combine(repli, "claude"), ExecutableLocator.Find("claude", a, [repli], existing.Contains, extensions: []));
+        Assert.Null(ExecutableLocator.Find("claude", a, [Path.Combine(Path.GetTempPath(), "z")], existing.Contains, extensions: []));
+        Assert.Null(ExecutableLocator.Find("claude", "", [], _ => false, extensions: []));
+    }
+
+    [Fact]
+    public void Essaie_les_extensions_de_PATHEXT_dans_l_ordre_pour_chaque_dossier()
+    {
+        var bin = Path.Combine(Path.GetTempPath(), "bin");
+        var other = Path.Combine(Path.GetTempPath(), "other");
+        string[] pathext = [".exe", ".cmd"]; // sous Windows : « .EXE;.CMD », le système de fichiers ignore la casse
+
+        // « claude.cmd » dans le premier dossier l'emporte sur « claude.exe » du second : le PATH prime sur PATHEXT.
+        var existing = new HashSet<string> { Path.Combine(bin, "claude.cmd"), Path.Combine(other, "claude.exe") };
+        Assert.Equal(Path.Combine(bin, "claude.cmd"),
+            ExecutableLocator.Find("claude", bin + Path.PathSeparator + other, [], existing.Contains, pathext));
+
+        // Dans un même dossier, l'ordre de PATHEXT décide.
+        existing = [Path.Combine(bin, "claude.cmd"), Path.Combine(bin, "claude.exe")];
+        Assert.Equal(Path.Combine(bin, "claude.exe"), ExecutableLocator.Find("claude", bin, [], existing.Contains, pathext));
+
+        // Nom déjà suivi d'une extension connue : tel quel, sans doubler l'extension.
+        existing = [Path.Combine(bin, "claude.exe")];
+        Assert.Equal(Path.Combine(bin, "claude.exe"), ExecutableLocator.Find("claude.exe", bin, [], existing.Contains, pathext));
+
+        // Le nom nu (sans extension) n'est pas un exécutable sous Windows.
+        existing = [Path.Combine(bin, "claude")];
+        Assert.Null(ExecutableLocator.Find("claude", bin, [], existing.Contains, pathext));
     }
 }

@@ -20,13 +20,13 @@ public sealed record NewSessionRequest
     public SessionView? From { get; init; }
 }
 
-/// <summary>Actions sur les sessions : créer, basculer, envoyer du texte. Toutes passent par tmux.</summary>
+/// <summary>Actions sur les sessions : créer, basculer, envoyer du texte. Toutes passent par le backend de sessions (tmux, ou hôte natif).</summary>
 public sealed class SessionActions
 {
     public static readonly IReadOnlyList<string> Efforts = ["low", "medium", "high", "xhigh", "max"];
     public static readonly IReadOnlyList<string> PermissionModes = ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"];
 
-    private readonly ITmux _tmux;
+    private readonly ISessionBackend _backend;
     private readonly SemOptions _options;
     private readonly Func<string?> _locateClaude;
     private readonly IProcessTable? _processes;
@@ -46,14 +46,14 @@ public sealed class SessionActions
     };
 
     /// <param name="processes">Si fourni, permet de revérifier avant chaque envoi que le panneau héberge bien le processus claude.</param>
-    public SessionActions(ITmux tmux, SemOptions options, Func<string?>? locateClaude = null, IProcessTable? processes = null, TrustChecker? trust = null,
+    public SessionActions(ISessionBackend backend, SemOptions options, Func<string?>? locateClaude = null, IProcessTable? processes = null, TrustChecker? trust = null,
         IProcessRunner? runner = null, Action<TimeSpan>? sleep = null, ControlPost? control = null,
         WindowLock? windowLock = null, Func<long>? nowMs = null)
     {
         _windowLock = windowLock;
         _nowMs = nowMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         _control = control;
-        _tmux = tmux;
+        _backend = backend;
         _options = options;
         _locateClaude = locateClaude ?? (() => ExecutableLocator.Find("claude"));
         _processes = processes;
@@ -73,7 +73,7 @@ public sealed class SessionActions
     {
         if (string.IsNullOrWhiteSpace(project)) throw new SemException("Indique un projet (nom ou chemin).");
         var candidate = SemOptions.ExpandHome(project.Trim());
-        var isPath = candidate.Contains('/') || candidate.StartsWith('.');
+        var isPath = candidate.Contains('/') || candidate.Contains('\\') || candidate.StartsWith('.') || Path.IsPathRooted(candidate);
 
         string? dir = null;
         if (isPath)
@@ -152,10 +152,10 @@ public sealed class SessionActions
 
         // Une fenêtre affiche peut-être déjà cette session (vue périmée, ou créée avant le dernier rafraîchissement) :
         // on la réutilise au lieu d'en ouvrir une nouvelle ; si son panneau est mort (remain-on-exit), on le relance.
-        if (WindowMatcher.Find(_tmux.SessionPanes(), session.JobId, session.SessionId) is { } existing)
+        if (WindowMatcher.Find(_backend.SessionsOnly(), session.JobId, session.SessionId) is { } existing)
         {
-            if (existing.Dead) _tmux.RespawnPane(existing.PaneId);
-            return existing.WindowTarget;
+            if (existing.Exited) _backend.Restart(existing.Id);
+            return existing.Target;
         }
 
         var claude = _locateClaude() ?? throw new SemException("claude est introuvable dans le PATH.");
@@ -195,23 +195,23 @@ public sealed class SessionActions
     /// </summary>
     public int SyncWindowNames()
     {
-        var windows = _tmux.ListPanes()
-            .Where(p => p.Session == _options.TmuxSession)
-            .GroupBy(p => p.WindowIndex).Select(g => g.First())
-            .OrderBy(p => p.WindowIndex).ToList();
-        var taken = new HashSet<string>(windows.Select(w => w.WindowName), StringComparer.OrdinalIgnoreCase);
+        var windows = _backend.List()
+            .Where(p => p.Group == _options.TmuxSession)
+            .GroupBy(p => p.Position).Select(g => g.First())
+            .OrderBy(p => p.Position).ToList();
+        var taken = new HashSet<string>(windows.Select(w => w.Title), StringComparer.OrdinalIgnoreCase);
         var renamed = 0;
 
-        foreach (var window in windows.Where(w => !string.IsNullOrWhiteSpace(w.SemName)))
+        foreach (var window in windows.Where(w => !string.IsNullOrWhiteSpace(w.DisplayName)))
         {
-            var wanted = Slug.WindowName(window.SemName);
+            var wanted = Slug.WindowName(window.DisplayName);
             // Comparaison sensible à la casse : « cymanage » doit devenir « CyManage ».
-            if (System.Text.RegularExpressions.Regex.IsMatch(window.WindowName, "^" + System.Text.RegularExpressions.Regex.Escape(wanted) + @"(-\d+)?$"))
+            if (System.Text.RegularExpressions.Regex.IsMatch(window.Title, "^" + System.Text.RegularExpressions.Regex.Escape(wanted) + @"(-\d+)?$"))
                 continue; // déjà le bon nom (ou sa variante dédoublonnée)
 
-            taken.Remove(window.WindowName);
+            taken.Remove(window.Title);
             var name = Slug.Unique(wanted, taken);
-            _tmux.RenameWindow(window.WindowTarget, name);
+            _backend.Rename(window.Target, name);
             taken.Add(name);
             renamed++;
         }
@@ -231,8 +231,8 @@ public sealed class SessionActions
             var colon = target.LastIndexOf(':');
             if (colon <= 0 || target[..colon] != _options.TmuxSession) continue;
 
-            _tmux.SetWindowOption(target, "@sem-name", s.Name);
-            _tmux.SetWindowOption(target, "@sem-name-since", _nowMs().ToString());
+            _backend.SetMetadata(target, HostedMetadata.DisplayName, s.Name);
+            _backend.SetMetadata(target, HostedMetadata.DisplayNameSince, _nowMs().ToString());
             updated++;
         }
         if (updated > 0) SyncWindowNames();
@@ -243,7 +243,7 @@ public sealed class SessionActions
     public string ReturnShortcut() => ReturnHint.Shortcut;
 
     /// <summary>Détache le client tmux courant (les sessions continuent de tourner).</summary>
-    public void Detach() => _tmux.DetachClient();
+    public void Detach() => _backend.Detach();
 
     /// <summary>
     /// Noms de fenêtres et barre d'état (raccourci de retour) de la session tmux de Sémaphore. Purement cosmétique :
@@ -255,7 +255,7 @@ public sealed class SessionActions
         catch (SemException) { /* cosmétique */ }
 
         if (!configureStatus) return;
-        try { _tmux.ConfigureStatus(_options.TmuxSession, ReturnHint.Text); }
+        try { _backend.ConfigureChrome(_options.TmuxSession, ReturnHint.Text); }
         catch (SemException) { /* cosmétique : ne bloque jamais la bascule */ }
     }
 
@@ -266,7 +266,7 @@ public sealed class SessionActions
         var inSem = colon > 0 && target[..colon] == _options.TmuxSession;
         if (inSem) EnsureDashboard();
         RefreshTmuxChrome(configureStatus: inSem);
-        _tmux.Go(target);
+        _backend.Go(target);
     }
 
     /// <summary>
@@ -291,7 +291,7 @@ public sealed class SessionActions
             throw new SemException($"« {session.Name} » attend une réponse (autorisation ou question) : ton texte serait pris pour cette réponse. Confirme explicitement (--yes).");
 
         var pane = VerifyPane(session);
-        _tmux.SendLine(pane.PaneId, text, clearInputFirst);
+        _backend.WriteLine(pane.Id, text, clearInputFirst);
     }
 
     /// <summary>
@@ -325,13 +325,13 @@ public sealed class SessionActions
             throw new SemException($"claude stop a échoué : {FirstLine(result.StdErr, result.StdOut)}");
 
         // Les fenêtres « claude attach » qui l'affichaient n'ont plus d'objet.
-        var windows = _tmux.SessionPanes()
+        var windows = _backend.SessionsOnly()
             .Where(p => WindowMatcher.ShowsSession(p, session.JobId, session.SessionId))
-            .Select(p => p.WindowTarget).Distinct().ToList();
+            .Select(p => p.Target).Distinct().ToList();
         var closed = 0;
         foreach (var window in windows)
         {
-            try { _tmux.KillWindow(window); closed++; }
+            try { _backend.Close(window); closed++; }
             catch (SemException) { /* fenêtre déjà fermée entre-temps */ }
         }
         return $"« {session.Name} » arrêtée (conversation conservée, « sem go {session.Id} » la rouvre)"
@@ -344,27 +344,27 @@ public sealed class SessionActions
             throw new SemException($"« {session.Name} » attend une réponse : /exit serait pris pour cette réponse. Confirme explicitement.");
 
         var pane = VerifyPane(session); // mêmes garde-fous que send : panneau existant, hors copy-mode, pas un shell, bon processus
-        _tmux.SendLine(pane.PaneId, "/exit", clearInputFirst: true);
+        _backend.WriteLine(pane.Id, "/exit", clearInputFirst: true);
 
-        for (var i = 0; i < CloseWaitAttempts && !HasEnded(session, pane.PaneId); i++) _sleep(CloseWaitStep);
-        if (!HasEnded(session, pane.PaneId))
+        for (var i = 0; i < CloseWaitAttempts && !HasEnded(session, pane.Id); i++) _sleep(CloseWaitStep);
+        if (!HasEnded(session, pane.Id))
             throw new SemException($"claude n'a pas quitté dans les 5 s (« {session.Name} » travaille peut-être encore) : la fenêtre est laissée ouverte.");
 
-        var remaining = _tmux.ListPanes().FirstOrDefault(p => p.PaneId == pane.PaneId);
-        if (remaining is { Dead: true })
+        var remaining = _backend.List().FirstOrDefault(p => p.Id == pane.Id);
+        if (remaining is { Exited: true })
         {
-            _tmux.KillWindow(remaining.WindowTarget); // remain-on-exit : le panneau mort reste affiché
-            return $"« {session.Name} » fermée (fenêtre {remaining.WindowTarget} supprimée).";
+            _backend.Close(remaining.Target); // remain-on-exit : le panneau mort reste affiché
+            return $"« {session.Name} » fermée (fenêtre {remaining.Target} supprimée).";
         }
         return remaining is null
             ? $"« {session.Name} » fermée."
-            : $"claude a quitté ; la fenêtre {remaining.WindowTarget} reste ouverte (un shell y tourne).";
+            : $"claude a quitté ; la fenêtre {remaining.Target} reste ouverte (un shell y tourne).";
     }
 
     private bool HasEnded(SessionView session, string paneId)
     {
-        var pane = _tmux.ListPanes().FirstOrDefault(p => p.PaneId == paneId);
-        if (pane is null || pane.Dead) return true;
+        var pane = _backend.List().FirstOrDefault(p => p.Id == paneId);
+        if (pane is null || pane.Exited) return true;
         return _processes != null && session.Pid is { } pid && !_processes.Snapshot().Exists(pid);
     }
 
@@ -372,20 +372,20 @@ public sealed class SessionActions
         texts.Select(t => t.Split('\n', 2)[0].Trim()).FirstOrDefault(t => t.Length > 0) ?? "erreur inconnue";
 
     /// <summary>Revérifie, avec des données fraîches, que le panneau visé héberge toujours la session et peut recevoir du texte.</summary>
-    private TmuxPane VerifyPane(SessionView session)
+    private HostedSession VerifyPane(SessionView session)
     {
-        var pane = _tmux.ListPanes().FirstOrDefault(p => p.PaneId == session.TmuxPaneId)
+        var pane = _backend.List().FirstOrDefault(p => p.Id == session.TmuxPaneId)
                    ?? throw new SemException($"La fenêtre de « {session.Name} » n'existe plus : rien n'a été envoyé.");
-        if (pane.InMode)
+        if (pane.InputBlocked)
             throw new SemException($"La fenêtre de « {session.Name} » est en mode copie/défilement : quitte-le (q) puis réessaie.");
-        if (pane.CurrentCommand is { } cmd && Shells.Contains(cmd))
+        if (pane.ForegroundCommand is { } cmd && Shells.Contains(cmd))
             throw new SemException($"La fenêtre de « {session.Name} » exécute un shell ({cmd}) et non claude : rien n'a été envoyé.");
 
         if (session.TmuxViaWindow)
         {
             // Fenêtre « claude attach » / « --resume » : le processus du panneau est un client, pas la session elle-même.
             // On exige que le panneau soit vivant et reste dédié à cette session (option ou commande de démarrage, jamais un shell).
-            if (pane.Dead) throw new SemException($"Le panneau de « {session.Name} » est terminé : rouvre la session avec « sem go {session.Id} ».");
+            if (pane.Exited) throw new SemException($"Le panneau de « {session.Name} » est terminé : rouvre la session avec « sem go {session.Id} ».");
             if (!WindowMatcher.ShowsSession(pane, session.JobId, session.SessionId))
                 throw new SemException($"La fenêtre de « {session.Name} » n'affiche plus cette session : rien n'a été envoyé.");
             return pane;
@@ -394,7 +394,7 @@ public sealed class SessionActions
         if (_processes != null && session.Pid is { } pid)
         {
             var tree = _processes.Snapshot();
-            if (!tree.Exists(pid) || !tree.StartMatches(pid, session.ProcStart) || !tree.SelfAndAncestors(pid).Contains(pane.PanePid))
+            if (!tree.Exists(pid) || !tree.StartMatches(pid, session.ProcStart) || !tree.SelfAndAncestors(pid).Contains(pane.Pid))
                 throw new SemException($"Le processus claude de « {session.Name} » n'est plus dans cette fenêtre : rien n'a été envoyé.");
         }
         return pane;
@@ -411,26 +411,26 @@ public sealed class SessionActions
     {
         // Dernier garde-fou, quel que soit le chemin qui arrive ici : une fenêtre existe-t-elle déjà pour cette session ?
         if ((attachId != null || sessionId != null)
-            && WindowMatcher.Find(_tmux.SessionPanes(), attachId, sessionId ?? "") is { } already)
+            && WindowMatcher.Find(_backend.SessionsOnly(), attachId, sessionId ?? "") is { } already)
         {
-            if (already.Dead) _tmux.RespawnPane(already.PaneId);
-            return already.WindowTarget;
+            if (already.Exited) _backend.Restart(already.Id);
+            return already.Target;
         }
 
         // Le nom de la fenêtre est celui de la session (@sem-name) ; à défaut, le slug du dossier.
         EnsureDashboard(); // la session sem a toujours son tableau de bord en fenêtre 0 : les sessions Claude viennent après
-        var existing = _tmux.ListPanes().Where(p => p.Session == _options.TmuxSession).Select(p => p.WindowName);
+        var existing = _backend.List().Where(p => p.Group == _options.TmuxSession).Select(p => p.Title);
         var name = Slug.Unique(string.IsNullOrWhiteSpace(semName) ? slug : Slug.WindowName(semName), existing);
-        var target = _tmux.CreateWindow(_options.TmuxSession, name, dir, command);
+        var target = _backend.Create(new HostedSessionSpec(_options.TmuxSession, name, dir, command));
         // Nom voulu, mémorisé dans la fenêtre : Claude Code peut enregistrer un autre nom (agent par défaut).
         if (!string.IsNullOrWhiteSpace(semName))
         {
-            _tmux.SetWindowOption(target, "@sem-name", semName.Trim());
-            _tmux.SetWindowOption(target, "@sem-name-since", _nowMs().ToString()); // date de pose : un renommage postérieur de Claude l'emporte
+            _backend.SetMetadata(target, HostedMetadata.DisplayName, semName.Trim());
+            _backend.SetMetadata(target, HostedMetadata.DisplayNameSince, _nowMs().ToString()); // date de pose : un renommage postérieur de Claude l'emporte
         }
         // Identité de la session affichée : évite d'ouvrir une deuxième fenêtre pour la même session.
-        if (!string.IsNullOrWhiteSpace(attachId)) _tmux.SetWindowOption(target, "@sem-attach", attachId);
-        if (!string.IsNullOrWhiteSpace(sessionId)) _tmux.SetWindowOption(target, "@sem-session", sessionId);
+        if (!string.IsNullOrWhiteSpace(attachId)) _backend.SetMetadata(target, HostedMetadata.AttachId, attachId);
+        if (!string.IsNullOrWhiteSpace(sessionId)) _backend.SetMetadata(target, HostedMetadata.SessionId, sessionId);
         return target;
     }
 }

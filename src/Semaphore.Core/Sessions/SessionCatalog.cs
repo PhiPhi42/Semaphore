@@ -9,7 +9,7 @@ public sealed class SessionCatalog
 {
     private readonly SessionFileReader _files;
     private readonly AgentsClient _agents;
-    private readonly ITmux _tmux;
+    private readonly ISessionBackend _backend;
     private readonly IProcessTable _processes;
     private readonly TranscriptLocator _locator;
     private readonly TranscriptCache _cache;
@@ -18,14 +18,14 @@ public sealed class SessionCatalog
     private readonly JobStateReader? _jobs;
 
     public SessionCatalog(
-        SessionFileReader files, AgentsClient agents, ITmux tmux, IProcessTable processes,
+        SessionFileReader files, AgentsClient agents, ISessionBackend backend, IProcessTable processes,
         TranscriptLocator locator, TranscriptCache cache, SubagentReader subagents, SemOptions options,
         JobStateReader? jobs = null)
     {
         _jobs = jobs;
         _files = files;
         _agents = agents;
-        _tmux = tmux;
+        _backend = backend;
         _processes = processes;
         _locator = locator;
         _cache = cache;
@@ -91,9 +91,9 @@ public sealed class SessionCatalog
     private List<SessionView> LoadCore(IReadOnlyDictionary<string, AgentEntry> agents)
     {
         var tree = _processes.Snapshot();
-        var panes = _tmux.SessionPanes(); // la fenêtre du tableau de bord n'est pas une session
-        var panesByPid = new Dictionary<int, TmuxPane>();
-        foreach (var pane in panes) panesByPid[pane.PanePid] = pane;
+        var panes = _backend.SessionsOnly(); // la fenêtre du tableau de bord n'est pas une session
+        var panesByPid = new Dictionary<int, HostedSession>();
+        foreach (var pane in panes) panesByPid[pane.Pid] = pane;
 
         var alive = _files.ReadAll()
             .Where(f => tree.Exists(f.Pid) && tree.StartMatches(f.Pid, f.ProcStart)) // pid disparu ou réutilisé : fichier orphelin
@@ -144,7 +144,7 @@ public sealed class SessionCatalog
     /// Premier panneau tmux ancêtre du processus (le pane_pid est le shell ou claude lui-même). La remontée s'arrête
     /// dès qu'un ancêtre est le pid d'une autre session vivante : on ne s'accroche pas au panneau d'une autre session.
     /// </summary>
-    private static TmuxPane? FindPane(ProcessTree tree, Dictionary<int, TmuxPane> panesByPid, HashSet<int> livePids, int pid)
+    private static HostedSession? FindPane(ProcessTree tree, Dictionary<int, HostedSession> panesByPid, HashSet<int> livePids, int pid)
     {
         foreach (var ancestor in tree.SelfAndAncestors(pid))
         {
@@ -155,15 +155,15 @@ public sealed class SessionCatalog
     }
 
     /// <summary>Fenêtre vivante dédiée à la session (claude attach / --resume), pour les sessions hors de l'arbre de processus d'un panneau.</summary>
-    private static TmuxPane? LivePaneShowing(IReadOnlyList<TmuxPane> panes, string? jobId, string sessionId) =>
-        panes.FirstOrDefault(p => !p.Dead && WindowMatcher.ShowsSession(p, jobId, sessionId));
+    private static HostedSession? LivePaneShowing(IReadOnlyList<HostedSession> panes, string? jobId, string sessionId) =>
+        panes.FirstOrDefault(p => !p.Exited && WindowMatcher.ShowsSession(p, jobId, sessionId));
 
-    private SessionView Build(string sessionId, SessionFile? file, AgentEntry? agent, bool alive, TmuxPane? pane, bool viaWindow = false)
+    private SessionView Build(string sessionId, SessionFile? file, AgentEntry? agent, bool alive, HostedSession? pane, bool viaWindow = false)
     {
         var cwd = file?.Cwd ?? agent?.Cwd;
         var kind = file?.Kind ?? agent?.Kind;
         var jobId = FirstNonEmpty(agent?.Id, file?.JobId);
-        var decision = SessionNaming.Resolve(pane?.SemName, pane?.SemNameSince, ClaudeNameOf(file, agent, jobId), Slug.ForDirectory(cwd));
+        var decision = SessionNaming.Resolve(pane?.DisplayName, pane?.DisplayNameSince, ClaudeNameOf(file, agent, jobId), Slug.ForDirectory(cwd));
         var name = decision.Name;
 
         return new SessionView
@@ -172,7 +172,7 @@ public sealed class SessionCatalog
             SessionId = sessionId,
             JobId = jobId,
             NameFromClaude = decision.FromClaude,
-            WindowSemName = pane?.SemName,
+            WindowSemName = pane?.DisplayName,
             ProcStart = file?.ProcStart,
             NameSource = file?.NameSource,
             Name = name,
@@ -181,10 +181,10 @@ public sealed class SessionCatalog
             State = SessionStateMapper.Map(agent?.State, file?.Status ?? agent?.Status),
             Pid = file?.Pid ?? agent?.Pid,
             Alive = alive,
-            TmuxTarget = pane?.WindowTarget,
-            TmuxPaneId = pane?.PaneId,
+            TmuxTarget = pane?.Target,
+            TmuxPaneId = pane?.Id,
             TmuxViaWindow = viaWindow,
-            WindowName = pane?.WindowName,
+            WindowName = pane?.Title,
             StartedAt = file?.StartedAt,
             UpdatedAt = file?.UpdatedAt
         };

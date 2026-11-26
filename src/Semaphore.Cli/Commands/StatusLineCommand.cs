@@ -56,10 +56,17 @@ public static class StatusLine
         return buffer.ToArray();
     }
 
+    /// <summary>
+    /// Chemin de <c>sem</c> tel qu'il figure dans la commande de la ligne d'état : toujours entre guillemets (espaces possibles).
+    /// Sous Windows, les « \ » deviennent des « / » : Claude Code exécute la commande par Git Bash, qui mange les antislashs,
+    /// et <c>C:/…/sem.exe</c> passe partout.
+    /// </summary>
+    public static string CommandPath(string semPath, bool windows) => $"\"{(windows ? semPath.Replace('\\', '/') : semPath)}\"";
+
     /// <summary>Bloc à ajouter à ~/.claude/settings.json pour brancher <c>sem statusline</c>.</summary>
-    public static string InstallBlock(string semPath)
+    public static string InstallBlock(string semPath, bool? windows = null)
     {
-        var command = JsonSerializer.Serialize($"{semPath} statusline"); // échappe les guillemets et antislashs
+        var command = JsonSerializer.Serialize($"{CommandPath(semPath, windows ?? OperatingSystem.IsWindows())} statusline"); // échappe les guillemets et antislashs
         return $$"""
             "statusLine": {
               "type": "command",

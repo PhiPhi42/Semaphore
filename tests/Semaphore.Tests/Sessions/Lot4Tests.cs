@@ -10,8 +10,8 @@ namespace Semaphore.Tests.Sessions;
 
 public class WindowMatcherTests
 {
-    private static TmuxPane Pane(string? startCommand = null, string? attach = null, string? session = null, bool dead = false, int index = 1) =>
-        new("sem", index, "w", "%" + index, 100 + index, "claude.exe", false, null, startCommand, dead, attach, session);
+    private static HostedSession Pane(string? startCommand = null, string? attach = null, string? session = null, bool dead = false, int index = 1) =>
+        TmuxSessionBackend.ToHosted(new("sem", index, "w", "%" + index, 100 + index, "claude.exe", false, null, startCommand, dead, attach, session));
 
     [Fact]
     public void Reconnait_par_option_puis_par_commande_de_demarrage()
@@ -43,7 +43,7 @@ public class GoReuseWindowTests
     private const string S1 = "11111111-aaaa-bbbb-cccc-000000000001";
     private readonly FakeTmux _tmux = new();
 
-    private SessionActions Actions() => new(_tmux, new SemOptions { TmuxSession = "sem" }, () => Claude);
+    private SessionActions Actions() => new(new TmuxSessionBackend(_tmux), new SemOptions { TmuxSession = "sem" }, () => Claude);
 
     private SessionView Bg() =>
         Views.Session(S1, name: "Game", cwd: Path.GetTempPath(), kind: "background", alive: true) with { JobId = "7531aa1e", State = SessionState.WaitingInput };
@@ -147,7 +147,7 @@ public class CatalogWindowAndSpareTests : IDisposable
         return new SessionCatalog(
             new SessionFileReader(_dir.Claude),
             new AgentsClient(_runner, _time, options, () => Claude),
-            _tmux, new FakeProcessTable(processes ?? new() { [1] = 0 }), new TranscriptLocator(_dir.Claude), cache,
+            new TmuxSessionBackend(_tmux), new FakeProcessTable(processes ?? new() { [1] = 0 }), new TranscriptLocator(_dir.Claude), cache,
             new SubagentReader(cache, _time), options, new JobStateReader(_dir.Claude));
     }
 
@@ -183,7 +183,7 @@ public class CatalogWindowAndSpareTests : IDisposable
     [Fact]
     public void Envoi_autorise_dans_une_fenetre_d_attache_verifiee_et_refuse_si_elle_change()
     {
-        var actions = new SessionActions(_tmux, new SemOptions(), () => Claude);
+        var actions = new SessionActions(new TmuxSessionBackend(_tmux), new SemOptions(), () => Claude);
         var view = Views.Session(S1, tmuxTarget: "sem:4", paneId: "%4", alive: true, kind: "background")
             with { JobId = "7531aa1e", State = SessionState.Idle, TmuxViaWindow = true };
 
@@ -285,7 +285,7 @@ public class CloseTests
     private readonly FakeRunner _runner = new();
 
     private SessionActions Actions(IProcessTable? processes = null) =>
-        new(_tmux, new SemOptions { TmuxSession = "sem" }, () => Claude, processes, null, _runner, _ => { });
+        new(new TmuxSessionBackend(_tmux), new SemOptions { TmuxSession = "sem" }, () => Claude, processes, null, _runner, _ => { });
 
     [Fact]
     public void Session_bg_stop_puis_fermeture_des_fenetres_d_attache()

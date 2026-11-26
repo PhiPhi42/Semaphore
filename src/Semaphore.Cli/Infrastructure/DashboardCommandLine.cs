@@ -44,6 +44,6 @@ public static class DashboardCommandLine
             if (ExecutableLocator.Find(program) is { } found && Path.GetDirectoryName(found) is { Length: > 0 } dir) dirs.Add(dir);
         if (Path.GetDirectoryName(exe) is { Length: > 0 } exeDir) dirs.Add(exeDir);
         dirs.AddRange(SystemDirs);
-        return string.Join(':', dirs.Distinct(StringComparer.Ordinal).Where(Directory.Exists));
+        return string.Join(Path.PathSeparator, dirs.Distinct(StringComparer.Ordinal).Where(Directory.Exists));
     }
 }

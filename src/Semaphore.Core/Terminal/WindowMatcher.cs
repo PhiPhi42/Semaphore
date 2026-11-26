@@ -7,18 +7,18 @@ public static class WindowMatcher
     /// Vrai si le panneau est dédié à cette session : option de fenêtre <c>@sem-attach</c> (jobId) ou <c>@sem-session</c>,
     /// ou, pour les fenêtres créées avant ces options, commande de démarrage « … claude attach &lt;jobId&gt; » / « … claude --resume &lt;sessionId&gt; ».
     /// </summary>
-    public static bool ShowsSession(TmuxPane pane, string? jobId, string sessionId)
+    public static bool ShowsSession(HostedSession pane, string? jobId, string sessionId)
     {
-        if (jobId != null && Eq(pane.SemAttach, jobId)) return true;
-        if (Eq(pane.SemSession, sessionId)) return true;
+        if (jobId != null && Eq(pane.AttachId, jobId)) return true;
+        if (Eq(pane.SessionId, sessionId)) return true;
         return IsAttachCommand(pane.StartCommand, jobId) || IsResumeCommand(pane.StartCommand, sessionId);
     }
 
     /// <summary>Premier panneau vivant qui affiche la session, sinon premier panneau mort (à relancer), sinon null.</summary>
-    public static TmuxPane? Find(IEnumerable<TmuxPane> panes, string? jobId, string sessionId)
+    public static HostedSession? Find(IEnumerable<HostedSession> sessions, string? jobId, string sessionId)
     {
-        var matches = panes.Where(p => ShowsSession(p, jobId, sessionId)).ToList();
-        return matches.FirstOrDefault(p => !p.Dead) ?? matches.FirstOrDefault();
+        var matches = sessions.Where(p => ShowsSession(p, jobId, sessionId)).ToList();
+        return matches.FirstOrDefault(p => !p.Exited) ?? matches.FirstOrDefault();
     }
 
     public static bool IsAttachCommand(string? startCommand, string? jobId) =>

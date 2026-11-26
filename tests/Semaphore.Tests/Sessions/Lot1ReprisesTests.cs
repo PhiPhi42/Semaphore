@@ -51,14 +51,44 @@ public class TrustCheckerTests : IDisposable
     [Fact]
     public void Dossier_approuve_directement_ou_par_un_parent()
     {
-        var checker = Checker("""{"projects":{"/p/projets":{"hasTrustDialogAccepted":true},"/p/autre":{"hasTrustDialogAccepted":false}}}""");
+        var projets = _dir.Combine("p", "projets");
+        var autre = _dir.Combine("p", "autre");
+        var ailleurs = _dir.Combine("ailleurs");
+        var checker = Checker(Projects((projets, true), (autre, false)));
 
-        Assert.True(checker.IsTrusted("/p/projets"));
-        Assert.True(checker.IsTrusted("/p/projets/quorum/sous-dossier"));
-        Assert.False(checker.IsTrusted("/p/autre"));
-        Assert.False(checker.IsTrusted("/ailleurs"));
-        Assert.Null(checker.WarningFor("/p/projets"));
-        Assert.Equal(TrustChecker.Warning, checker.WarningFor("/ailleurs"));
+        Assert.True(checker.IsTrusted(projets));
+        Assert.True(checker.IsTrusted(Path.Combine(projets, "quorum", "sous-dossier")));
+        Assert.False(checker.IsTrusted(autre));
+        Assert.False(checker.IsTrusted(ailleurs));
+        Assert.Null(checker.WarningFor(projets));
+        Assert.Equal(TrustChecker.Warning, checker.WarningFor(ailleurs));
+    }
+
+    private static string Projects(params (string Path, bool Trusted)[] entries) =>
+        JsonSerializer.Serialize(new { projects = entries.ToDictionary(e => e.Path, e => new { hasTrustDialogAccepted = e.Trusted }) });
+
+    [Fact]
+    public void Chemins_Windows_cle_avec_barres_obliques_et_lecteur_en_minuscule()
+    {
+        using var doc = JsonDocument.Parse("""{"projects":{"c:/Dev/Projets":{"hasTrustDialogAccepted":true}}}""");
+        var projects = doc.RootElement.GetProperty("projects");
+
+        Assert.True(TrustChecker.TryGetProject(projects, @"C:\dev\projets", windowsPaths: true, out var found));
+        Assert.True(found.GetProperty("hasTrustDialogAccepted").GetBoolean());
+        Assert.False(TrustChecker.TryGetProject(projects, @"C:\dev\autre", windowsPaths: true, out _));
+        // Hors Windows : comparaison exacte (la casse et le séparateur comptent).
+        Assert.False(TrustChecker.TryGetProject(projects, @"C:\dev\projets", windowsPaths: false, out _));
+        Assert.True(TrustChecker.TryGetProject(projects, "c:/Dev/Projets", windowsPaths: false, out _));
+    }
+
+    [Fact]
+    public void La_cle_peut_etre_ecrite_avec_des_barres_obliques()
+    {
+        var projets = _dir.Combine("p", "projets");
+        var checker = Checker(Projects((projets.Replace('\\', '/'), true)));
+
+        Assert.True(checker.IsTrusted(projets));
+        Assert.True(checker.IsTrusted(Path.Combine(projets, "quorum")));
     }
 
     [Fact]
@@ -87,7 +117,7 @@ public class WindowNameTests : IDisposable
     {
         Directory.CreateDirectory(_dir.Combine("Projects", "semaphore"));
         _tmux.NextTarget = "sem:4";
-        var actions = new SessionActions(_tmux, new SemOptions { ProjectsRoot = _dir.Combine("Projects") }, () => Claude);
+        var actions = new SessionActions(new TmuxSessionBackend(_tmux), new SemOptions { ProjectsRoot = _dir.Combine("Projects") }, () => Claude);
 
         actions.CreateSession(new NewSessionRequest { Project = "semaphore", Name = "Test sem" });
 
@@ -98,7 +128,7 @@ public class WindowNameTests : IDisposable
     public void Sans_nom_aucune_option_n_est_posee()
     {
         Directory.CreateDirectory(_dir.Combine("Projects", "semaphore"));
-        var actions = new SessionActions(_tmux, new SemOptions { ProjectsRoot = _dir.Combine("Projects") }, () => Claude);
+        var actions = new SessionActions(new TmuxSessionBackend(_tmux), new SemOptions { ProjectsRoot = _dir.Combine("Projects") }, () => Claude);
 
         actions.CreateSession(new NewSessionRequest { Project = "semaphore" });
 
@@ -116,7 +146,7 @@ public class WindowNameTests : IDisposable
         var catalog = new SessionCatalog(
             new SessionFileReader(_dir.Claude),
             new AgentsClient(new FakeRunner(), time, options, () => Claude),
-            _tmux, new FakeProcessTable(new() { [1] = 0, [10] = 1 }), new TranscriptLocator(_dir.Claude), cache,
+            new TmuxSessionBackend(_tmux), new FakeProcessTable(new() { [1] = 0, [10] = 1 }), new TranscriptLocator(_dir.Claude), cache,
             new SubagentReader(cache, time), options);
 
         var view = Assert.Single(catalog.Load());

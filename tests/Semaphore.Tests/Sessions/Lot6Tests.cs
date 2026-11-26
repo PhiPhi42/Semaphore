@@ -16,7 +16,7 @@ public class ControlPostTests
     private readonly FakeTmux _tmux = new();
 
     private ControlPost Post(IReadOnlyList<string>? command = null) =>
-        new(_tmux, new SemOptions { TmuxSession = "sem" }, command ?? Command);
+        new(new TmuxSessionBackend(_tmux), new SemOptions { TmuxSession = "sem" }, command ?? Command);
 
     private static TmuxPane P(int index, string window = "w", string? role = null, bool dead = false) =>
         new("sem", index, window, "%" + index, 100 + index, "x", Dead: dead, SemRole: role);
@@ -128,9 +128,9 @@ public class ControlPostTests
     [Fact]
     public void Sans_commande_ou_sans_tmux_le_poste_de_pilotage_est_indisponible()
     {
-        Assert.False(new ControlPost(_tmux, new SemOptions(), null).Enabled);
-        Assert.False(new ControlPost(new FakeTmux { IsAvailable = false }, new SemOptions(), Command).Enabled);
-        Assert.Throws<SemException>(() => new ControlPost(_tmux, new SemOptions(), null).EnsureDashboardWindow());
+        Assert.False(new ControlPost(new TmuxSessionBackend(_tmux), new SemOptions(), null).Enabled);
+        Assert.False(new ControlPost(new TmuxSessionBackend(new FakeTmux { IsAvailable = false }), new SemOptions(), Command).Enabled);
+        Assert.Throws<SemException>(() => new ControlPost(new TmuxSessionBackend(_tmux), new SemOptions(), null).EnsureDashboardWindow());
     }
 
     [Fact]
@@ -139,7 +139,7 @@ public class ControlPostTests
         _tmux.Panes.Add(P(0, "Tableau de bord", role: "dashboard"));
         _tmux.Panes.Add(P(1, "Game"));
 
-        Assert.Equal(["sem:1"], _tmux.SessionPanes().Select(p => p.WindowTarget));
+        Assert.Equal(["sem:1"], new TmuxSessionBackend(_tmux).SessionsOnly().Select(p => p.Target));
     }
 }
 
@@ -158,10 +158,10 @@ public class DashboardExclusionAndOrderingTests : IDisposable
     private SessionActions Actions(ControlPost? control = null)
     {
         Directory.CreateDirectory(_dir.Combine("Projects", "semaphore"));
-        return new SessionActions(_tmux, new SemOptions { TmuxSession = "sem", ProjectsRoot = _dir.Combine("Projects") }, () => Claude, control: control);
+        return new SessionActions(new TmuxSessionBackend(_tmux), new SemOptions { TmuxSession = "sem", ProjectsRoot = _dir.Combine("Projects") }, () => Claude, control: control);
     }
 
-    private ControlPost Post() => new(_tmux, new SemOptions { TmuxSession = "sem" }, Command);
+    private ControlPost Post() => new(new TmuxSessionBackend(_tmux), new SemOptions { TmuxSession = "sem" }, Command);
 
     [Fact]
     public void La_fenetre_du_tableau_de_bord_n_est_pas_une_session()
@@ -172,7 +172,7 @@ public class DashboardExclusionAndOrderingTests : IDisposable
         var options = new SemOptions { AgentsCacheTtl = TimeSpan.Zero };
         var cache = new TranscriptCache();
         var catalog = new SessionCatalog(new SessionFileReader(_dir.Claude), new AgentsClient(new FakeRunner(), _time, options, () => Claude),
-            _tmux, new FakeProcessTable(new() { [1] = 0, [50] = 1, [60] = 50 }), new TranscriptLocator(_dir.Claude), cache,
+            new TmuxSessionBackend(_tmux), new FakeProcessTable(new() { [1] = 0, [50] = 1, [60] = 50 }), new TranscriptLocator(_dir.Claude), cache,
             new SubagentReader(cache, _time), options);
 
         var view = Assert.Single(catalog.Load());

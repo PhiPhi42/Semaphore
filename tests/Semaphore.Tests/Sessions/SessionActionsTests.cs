@@ -23,7 +23,7 @@ public class SessionActionsTests : IDisposable
     public void Dispose() => _dir.Dispose();
 
     private SessionActions Actions(string? claude = Claude) =>
-        new(_tmux, new SemOptions { ProjectsRoot = _projects, TmuxSession = "sem" }, () => claude);
+        new(new TmuxSessionBackend(_tmux), new SemOptions { ProjectsRoot = _projects, TmuxSession = "sem" }, () => claude);
 
     // ---- arguments de claude -------------------------------------------------------------------------------------
 
@@ -145,7 +145,7 @@ public class SessionActionsTests : IDisposable
     [Fact]
     public void Racine_des_projets_absente_donne_une_erreur_claire()
     {
-        var actions = new SessionActions(_tmux, new SemOptions { ProjectsRoot = _dir.Combine("absent") }, () => Claude);
+        var actions = new SessionActions(new TmuxSessionBackend(_tmux), new SemOptions { ProjectsRoot = _dir.Combine("absent") }, () => Claude);
 
         Assert.Throws<SemException>(() => actions.ResolveProjectDirectory("quorum"));
     }

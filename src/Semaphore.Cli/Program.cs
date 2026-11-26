@@ -24,8 +24,19 @@ services.AddSingleton(SemOptions.FromEnvironment());
 services.AddSingleton(ClaudePaths.Default());
 services.AddSingleton(TimeProvider.System);
 services.AddSingleton<IProcessRunner, ProcessRunner>();
-services.AddSingleton<ITmux, Tmux>();
-services.AddSingleton<IProcessTable, PsProcessTable>();
+// Hébergement des sessions et lecture des processus selon la plateforme. Sous Windows, aucun hôte de sessions pour l'instant
+// (lot W2) : les commandes de lecture fonctionnent, les actions échouent avec un message clair.
+if (OperatingSystem.IsWindows())
+{
+    services.AddSingleton<IProcessTable, WindowsProcessTable>();
+    services.AddSingleton<ISessionBackend>(_ => new UnavailableSessionBackend());
+}
+else
+{
+    services.AddSingleton<ITmux, Tmux>();
+    services.AddSingleton<IProcessTable, PsProcessTable>();
+    services.AddSingleton<ISessionBackend>(sp => new TmuxSessionBackend(sp.GetRequiredService<ITmux>()));
+}
 services.AddSingleton<SessionFileReader>();
 services.AddSingleton<AgentsClient>();
 services.AddSingleton<TranscriptLocator>();
@@ -37,7 +48,7 @@ services.AddSingleton<TrustChecker>();
 services.AddSingleton<SessionLauncher>();
 services.AddSingleton(new WindowLock(ClaudePaths.DefaultCacheDir()));
 services.AddSingleton(new RateLimitStore(ClaudePaths.DefaultCacheDir()));
-services.AddSingleton(sp => new ControlPost(sp.GetRequiredService<ITmux>(), sp.GetRequiredService<SemOptions>(), DashboardCommandLine.Build()));
+services.AddSingleton(sp => new ControlPost(sp.GetRequiredService<ISessionBackend>(), sp.GetRequiredService<SemOptions>(), DashboardCommandLine.Build()));
 services.AddSingleton<SessionActions>();
 services.AddSingleton(sp => new UsageIndex(sp.GetRequiredService<ClaudePaths>(), sp.GetRequiredService<TimeProvider>(), ClaudePaths.DefaultCacheDir()));
 services.AddSingleton<DetailRenderer>();

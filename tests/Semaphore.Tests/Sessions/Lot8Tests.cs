@@ -421,9 +421,25 @@ public class RateLimitStoreTests : IDisposable
         using var doc = System.Text.Json.JsonDocument.Parse("{" + block + "}");
         var status = doc.RootElement.GetProperty("statusLine");
         Assert.Equal("command", status.GetProperty("type").GetString());
-        Assert.Equal("/usr/local/bin/sem statusline", status.GetProperty("command").GetString());
+        Assert.Equal("\"/usr/local/bin/sem\" statusline", status.GetProperty("command").GetString());
         Assert.True(status.GetProperty("refreshInterval").GetInt32() > 0);
-        Assert.Contains("C:\\\\tools\\\\sem", StatusLine.InstallBlock("C:\\tools\\sem")); // échappement JSON
+        Assert.Contains("C:\\\\tools\\\\sem", StatusLine.InstallBlock("C:\\tools\\sem", windows: false)); // échappement JSON
+    }
+
+    [Fact]
+    public void Sous_Windows_le_chemin_de_sem_est_entre_guillemets_avec_des_barres_obliques()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse("{" + StatusLine.InstallBlock(@"C:\Users\Jean Dupont\.dotnet\tools\sem.exe", windows: true) + "}");
+
+        Assert.Equal("\"C:/Users/Jean Dupont/.dotnet/tools/sem.exe\" statusline", doc.RootElement.GetProperty("statusLine").GetProperty("command").GetString());
+    }
+
+    [Fact]
+    public void Le_chemin_de_sem_avec_des_espaces_est_entre_guillemets_dans_la_commande()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse("{" + StatusLine.InstallBlock(@"C:\Users\Jean Dupont\.dotnet\tools\sem.exe", windows: false) + "}");
+
+        Assert.Equal("\"C:\\Users\\Jean Dupont\\.dotnet\\tools\\sem.exe\" statusline", doc.RootElement.GetProperty("statusLine").GetProperty("command").GetString());
     }
 
     private sealed class ThrowingStream : Stream

@@ -17,7 +17,7 @@ public class SendSafetyTests
     private readonly FakeTmux _tmux = new();
 
     private SessionActions Actions(IProcessTable? processes = null) =>
-        new(_tmux, new SemOptions { TmuxSession = "sem" }, () => Claude, processes);
+        new(new TmuxSessionBackend(_tmux), new SemOptions { TmuxSession = "sem" }, () => Claude, processes);
 
     private static SessionView View(SessionState state = SessionState.Idle, int? pid = null) =>
         Views.Session(paneId: "%1", tmuxTarget: "sem:1", alive: true, pid: pid) with { State = state };
@@ -213,7 +213,7 @@ public class CatalogRevueTests : IDisposable
         return new SessionCatalog(
             new SessionFileReader(_dir.Claude),
             new AgentsClient(_runner, _time, options, () => "/usr/local/bin/claude"),
-            _tmux, new FakeProcessTable(_processes), new TranscriptLocator(_dir.Claude), cache, new SubagentReader(cache, _time), options);
+            new TmuxSessionBackend(_tmux), new FakeProcessTable(_processes), new TranscriptLocator(_dir.Claude), cache, new SubagentReader(cache, _time), options);
     }
 
     private void SessionFile(int pid, string sessionId, string? name = null, string? status = "idle", string? jobId = null) =>

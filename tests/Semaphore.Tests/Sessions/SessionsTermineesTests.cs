@@ -2,6 +2,7 @@ using System.Text.Json;
 using Semaphore.Core;
 using Semaphore.Core.Processes;
 using Semaphore.Core.Sessions;
+using Semaphore.Core.Terminal;
 using Semaphore.Core.Transcripts;
 using Semaphore.Tests.Support;
 
@@ -32,7 +33,7 @@ public class SessionsTermineesTests : IDisposable
         return new SessionCatalog(
             new SessionFileReader(_dir.Claude),
             new AgentsClient(_runner, _time, options, () => Claude),
-            _tmux, new FakeProcessTable(processes ?? new() { [1] = 0 }), new TranscriptLocator(_dir.Claude), cache,
+            new TmuxSessionBackend(_tmux), new FakeProcessTable(processes ?? new() { [1] = 0 }), new TranscriptLocator(_dir.Claude), cache,
             new SubagentReader(cache, _time), options);
     }
 
@@ -114,7 +115,7 @@ public class SessionsTermineesTests : IDisposable
 
     // ---- actions sur une terminée -------------------------------------------------------------------------------
 
-    private SessionActions Actions() => new(_tmux, new SemOptions { TmuxSession = "sem" }, () => Claude);
+    private SessionActions Actions() => new(new TmuxSessionBackend(_tmux), new SemOptions { TmuxSession = "sem" }, () => Claude);
 
     [Fact]
     public void Go_sur_une_terminee_ouvre_une_fenetre_claude_attach()

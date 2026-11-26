@@ -81,7 +81,7 @@ public class CatalogNamesTests : IDisposable
         var options = new SemOptions { AgentsCacheTtl = TimeSpan.Zero };
         var cache = new TranscriptCache();
         return new SessionCatalog(new SessionFileReader(_dir.Claude), new AgentsClient(new FakeRunner(), _time, options, () => Claude),
-            _tmux, new FakeProcessTable(new() { [1] = 0, [10] = 1, [123] = 10 }), new TranscriptLocator(_dir.Claude), cache,
+            new TmuxSessionBackend(_tmux), new FakeProcessTable(new() { [1] = 0, [10] = 1, [123] = 10 }), new TranscriptLocator(_dir.Claude), cache,
             new SubagentReader(cache, _time), options, new JobStateReader(_dir.Claude));
     }
 
@@ -145,7 +145,7 @@ public class SyncSessionNamesTests
     private const string Claude = "/usr/local/bin/claude";
     private readonly FakeTmux _tmux = new();
 
-    private SessionActions Actions() => new(_tmux, new SemOptions { TmuxSession = "sem" }, () => Claude, nowMs: () => 123_456);
+    private SessionActions Actions() => new(new TmuxSessionBackend(_tmux), new SemOptions { TmuxSession = "sem" }, () => Claude, nowMs: () => 123_456);
 
     [Fact]
     public void Quand_claude_l_emporte_la_fenetre_est_mise_a_jour_puis_renommee()
@@ -182,7 +182,7 @@ public class SyncSessionNamesTests
         Directory.CreateDirectory(Path.Combine(dir, "semaphore"));
         try
         {
-            var actions = new SessionActions(_tmux, new SemOptions { TmuxSession = "sem", ProjectsRoot = dir }, () => Claude, nowMs: () => 777);
+            var actions = new SessionActions(new TmuxSessionBackend(_tmux), new SemOptions { TmuxSession = "sem", ProjectsRoot = dir }, () => Claude, nowMs: () => 777);
 
             actions.CreateSession(new NewSessionRequest { Project = "semaphore", Name = "Test" });
 
@@ -211,7 +211,7 @@ public class NoDuplicateAttachTests
                 _tmux.Panes.Add(new TmuxPane("sem", 4, "Quorum", "%4", 99, "claude.exe", StartCommand: "/usr/local/bin/claude attach 2544393f"));
         };
 
-        var target = new SessionActions(_tmux, new SemOptions { TmuxSession = "sem" }, () => Claude).EnsureWindow(Bg());
+        var target = new SessionActions(new TmuxSessionBackend(_tmux), new SemOptions { TmuxSession = "sem" }, () => Claude).EnsureWindow(Bg());
 
         Assert.Equal("sem:4", target);
         Assert.Empty(_tmux.Created);
@@ -220,7 +220,7 @@ public class NoDuplicateAttachTests
     [Fact]
     public void Plusieurs_appels_successifs_ne_creent_qu_une_seule_fenetre_d_attache()
     {
-        var actions = new SessionActions(_tmux, new SemOptions { TmuxSession = "sem" }, () => Claude);
+        var actions = new SessionActions(new TmuxSessionBackend(_tmux), new SemOptions { TmuxSession = "sem" }, () => Claude);
         _tmux.NextTarget = "sem:4";
 
         var first = actions.EnsureWindow(Bg());
@@ -237,7 +237,7 @@ public class NoDuplicateAttachTests
     {
         _tmux.Panes.Add(new TmuxPane("sem", 2, "Quorum", "%2", 99, "claude.exe", Dead: true, SemName: "Quorum", SemAttach: "2544393f"));
 
-        var target = new SessionActions(_tmux, new SemOptions { TmuxSession = "sem" }, () => Claude).EnsureWindow(Bg() with { Name = "Other" });
+        var target = new SessionActions(new TmuxSessionBackend(_tmux), new SemOptions { TmuxSession = "sem" }, () => Claude).EnsureWindow(Bg() with { Name = "Other" });
 
         Assert.Equal("sem:2", target);
         Assert.Equal(["%2"], _tmux.Respawned);
@@ -347,7 +347,7 @@ public class HelpAndMouseTests
         Assert.Equal("Quorum", pane.WindowName);
     }
 
-    [Fact]
+    [UnixFact] // dossiers système Unix (/usr/bin…) et séparateur « : »
     public void Le_PATH_du_tableau_de_bord_est_reduit_a_l_essentiel()
     {
         var command = DashboardCommandLine.Build()!;

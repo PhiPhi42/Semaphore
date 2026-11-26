@@ -13,8 +13,14 @@ public sealed class TrustChecker
         "Claude va demander si vous faites confiance à ce dossier : basculez sur la session pour répondre.";
 
     private readonly string _configFile;
+    private readonly bool _windowsPaths;
 
-    public TrustChecker(ClaudePaths paths) => _configFile = paths.GlobalConfigFile;
+    /// <param name="windowsPaths">Chemins Windows (clés écrites avec « / » ou « \ », casse ignorée) ; par défaut, selon la plateforme.</param>
+    public TrustChecker(ClaudePaths paths, bool? windowsPaths = null)
+    {
+        _configFile = paths.GlobalConfigFile;
+        _windowsPaths = windowsPaths ?? OperatingSystem.IsWindows();
+    }
 
     /// <summary>Vrai/faux, ou null si la configuration est illisible (on ne peut pas conclure : pas d'avertissement).</summary>
     public bool? IsTrusted(string directory)
@@ -26,10 +32,10 @@ public sealed class TrustChecker
             if (!doc.RootElement.TryGetProperty("projects", out var projects) || projects.ValueKind != JsonValueKind.Object) return false;
 
             // Claude considère un dossier comme approuvé si lui ou l'un de ses parents l'est.
-            var dir = Path.GetFullPath(directory).TrimEnd('/');
+            var dir = _windowsPaths ? Path.GetFullPath(directory).TrimEnd('/', '\\') : Path.GetFullPath(directory).TrimEnd('/');
             while (!string.IsNullOrEmpty(dir))
             {
-                if (projects.TryGetProperty(dir, out var project)
+                if (TryGetProject(projects, dir, _windowsPaths, out var project)
                     && project.ValueKind == JsonValueKind.Object
                     && project.TryGetProperty("hasTrustDialogAccepted", out var accepted)
                     && accepted.ValueKind == JsonValueKind.True)
@@ -42,6 +48,23 @@ public sealed class TrustChecker
         {
             return null;
         }
+    }
+
+    // Sous Windows, la clé peut être écrite avec des « / » (C:/Users/…) comme avec des « \ », et la lettre de lecteur en
+    // minuscule ou en majuscule : on compare sans casse et sans tenir compte du séparateur. Ailleurs, comparaison exacte.
+    internal static bool TryGetProject(JsonElement projects, string dir, bool windowsPaths, out JsonElement project)
+    {
+        if (!windowsPaths) return projects.TryGetProperty(dir, out project);
+
+        var wanted = dir.Replace('\\', '/');
+        foreach (var property in projects.EnumerateObject())
+            if (string.Equals(property.Name.Replace('\\', '/'), wanted, StringComparison.OrdinalIgnoreCase))
+            {
+                project = property.Value;
+                return true;
+            }
+        project = default;
+        return false;
     }
 
     /// <summary>Message d'avertissement si le dossier n'est pas approuvé, sinon null.</summary>

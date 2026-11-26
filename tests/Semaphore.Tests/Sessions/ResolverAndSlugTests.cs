@@ -208,6 +208,14 @@ public class SlugTests
     }
 
     [Fact]
+    public void ForDirectory_worktree_avec_separateurs_mixtes_et_antislash_final()
+    {
+        Assert.Equal("semaphore-feat-x", Slug.ForDirectory(@"C:/dev/semaphore\.claude/worktrees\feat-x\src"));
+        Assert.Equal("semaphore-feat-x", Slug.ForDirectory(@"c:\dev\semaphore\.claude\worktrees\feat-x\"));
+        Assert.Equal("mon-projet", Slug.ForDirectory(@"C:\Users\p\Mon Projet\"));
+    }
+
+    [Fact]
     public void ForDirectory_worktree_au_nom_long_est_tronque()
     {
         var slug = Slug.ForDirectory("/p/un-projet-au-nom-long/.claude/worktrees/une-branche-tres-descriptive");

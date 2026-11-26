@@ -408,6 +408,8 @@ public class SemOptionsTests
 
         Assert.Equal(home, SemOptions.ExpandHome("~"));
         Assert.Equal(Path.Combine(home, "Projects"), SemOptions.ExpandHome("~/Projects"));
+        Assert.Equal(Path.Combine(home, "Projects"), SemOptions.ExpandHome("~\\Projects")); // Windows
+        Assert.Equal(Path.Combine(home, "Projects", "quorum"), SemOptions.ExpandHome("~\\Projects" + Path.DirectorySeparatorChar + "quorum"));
         Assert.Equal("/tmp/x", SemOptions.ExpandHome("/tmp/x"));
         Assert.Equal("~autre", SemOptions.ExpandHome("~autre"));
     }

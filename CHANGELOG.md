@@ -5,6 +5,17 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), ver
 
 ## [Non publié]
 
+### Ajouté
+- Socle Windows (lot W1 du plan `docs/plan-windows.md`) : `ls`, `show`, `usage`, `agents` et `statusline` fonctionnent sans tmux ni hôte de sessions. `sem` sans argument affiche un message clair au lieu du tableau de bord, et les actions (`new`, `go`, `send`…) échouent avec un message explicite en attendant l'hôte de sessions (lot W2).
+- Abstraction `ISessionBackend` (lister, créer, écrire une ligne, renommer, fermer, aller à, détacher) : l'implémentation tmux est conservée (`TmuxSessionBackend`), `UnavailableSessionBackend` est choisi sous Windows.
+- Table des processus Windows (`WindowsProcessTable`, toolhelp32) : pid, pid parent, exécutable et date de démarrage, lue à la demande.
+- Chemins Windows : `~\` dans `SEM_PROJECTS` et pour un projet, séparateurs `\` et `/` pour les worktrees et les dossiers approuvés, recherche de `claude` par `PATHEXT` (`claude.exe`, `claude.cmd`) et dans `~\.local\bin`.
+- CI : job `qualite-windows` (runner Windows partagé GitLab) qui compile sans avertissement et exécute les tests.
+
+### Modifié
+- `sem statusline --install` met le chemin de `sem` entre guillemets s'il contient des espaces.
+- Tests rendus portables (chemins par `Path.Combine`, dossiers temporaires) ; les cas propres à Unix ou à Windows sont marqués `UnixFact` / `WindowsFact`.
+
 ## [0.7.0] - 2026-11-26
 
 ### Ajouté

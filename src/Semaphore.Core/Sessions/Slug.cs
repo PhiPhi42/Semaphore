@@ -31,6 +31,7 @@ public static class Slug
     public static string ForDirectory(string? cwd)
     {
         if (string.IsNullOrWhiteSpace(cwd)) return "session";
+        // Chemins Windows (C:\Users\x\projet) comme Unix : tout est ramené à « / » avant de chercher le marqueur de worktree.
         var path = cwd.Replace('\\', '/').TrimEnd('/');
         var marker = path.IndexOf(WorktreeMarker, StringComparison.Ordinal);
         if (marker > 0)

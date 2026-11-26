@@ -74,8 +74,19 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         _time = time;
     }
 
+    /// <summary>Message affiché par <c>sem</c> sans argument sous Windows, en attendant l'hôte de sessions (lots W2 et W3).</summary>
+    public const string WindowsMessage =
+        "Le tableau de bord n'est pas encore disponible sous Windows (hôte de sessions : lots W2 et W3). " +
+        "Les commandes de lecture fonctionnent : sem ls, sem show, sem usage, sem agents, sem statusline.";
+
     public override int Execute(CommandContext context, DashboardSettings settings, CancellationToken cancellationToken)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            AnsiConsole.MarkupLine($"[yellow]{Markup.Escape(WindowsMessage)}[/]");
+            return 1;
+        }
+
         if (!AnsiConsole.Profile.Capabilities.Interactive || Console.IsInputRedirected || Console.IsOutputRedirected)
         {
             AnsiConsole.MarkupLine("[yellow]Terminal non interactif : affichage statique (voir « sem ls »).[/]");

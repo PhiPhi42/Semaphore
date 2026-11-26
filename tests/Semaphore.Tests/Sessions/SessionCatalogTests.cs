@@ -39,7 +39,7 @@ public class SessionCatalogTests : IDisposable
         return new SessionCatalog(
             new SessionFileReader(paths),
             new AgentsClient(_runner, _time, options, () => "/usr/local/bin/claude"),
-            _tmux,
+            new TmuxSessionBackend(_tmux),
             new FakeProcessTable(_processes),
             new TranscriptLocator(paths),
             cache,

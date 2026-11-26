@@ -64,7 +64,8 @@ public sealed record SemOptions
     public static string ExpandHome(string path)
     {
         if (path == "~") return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        return path.StartsWith("~/", StringComparison.Ordinal)
+        // « ~/ » et « ~\ » (Windows) : « ~\ » n'a aucun autre sens sous Unix.
+        return path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), path[2..])
             : path;
     }

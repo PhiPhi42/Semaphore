@@ -40,7 +40,7 @@ public class WindowRenameTests : IDisposable
     private SessionActions Actions(IProcessTable? processes = null)
     {
         Directory.CreateDirectory(_dir.Combine("Projects", "semaphore"));
-        return new SessionActions(_tmux, new SemOptions { TmuxSession = "sem", ProjectsRoot = _dir.Combine("Projects") }, () => Claude, processes);
+        return new SessionActions(new TmuxSessionBackend(_tmux), new SemOptions { TmuxSession = "sem", ProjectsRoot = _dir.Combine("Projects") }, () => Claude, processes);
     }
 
     private static TmuxPane P(int index, string window, string? semName, string session = "sem") =>
@@ -206,8 +206,8 @@ public class LauncherTests : IDisposable
         var options = new SemOptions { TmuxSession = "sem", ProjectsRoot = _dir.Combine("Projects"), AgentsCacheTtl = TimeSpan.Zero };
         var cache = new TranscriptCache();
         var catalog = new SessionCatalog(new SessionFileReader(_dir.Claude), new AgentsClient(_runner, _time, options, () => Claude),
-            _tmux, processes, new TranscriptLocator(_dir.Claude), cache, new SubagentReader(cache, _time), options);
-        var actions = new SessionActions(_tmux, options, () => Claude, processes, runner: _runner, sleep: _ => { });
+            new TmuxSessionBackend(_tmux), processes, new TranscriptLocator(_dir.Claude), cache, new SubagentReader(cache, _time), options);
+        var actions = new SessionActions(new TmuxSessionBackend(_tmux), options, () => Claude, processes, runner: _runner, sleep: _ => { });
         return new SessionLauncher(actions, catalog, sleep);
     }
 

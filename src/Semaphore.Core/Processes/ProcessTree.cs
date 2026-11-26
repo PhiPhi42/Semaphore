@@ -9,20 +9,33 @@ public sealed record ProcInfo(string? Start, string? Comm);
 public sealed class ProcessTree
 {
     private static readonly TimeSpan StartTolerance = TimeSpan.FromSeconds(2);
-    private const string StartFormat = "ddd MMM d HH:mm:ss yyyy";
+
+    /// <summary>Format de la date de démarrage (celui de <c>ps -o lstart</c>), partagé par tous les fournisseurs de processus.</summary>
+    public const string StartFormat = "ddd MMM d HH:mm:ss yyyy";
 
     private readonly Dictionary<int, int> _parents;
     private readonly Dictionary<int, ProcInfo> _info;
+    private readonly Func<int, ProcInfo?>? _resolveInfo;
+    private readonly HashSet<int> _resolved = [];
 
-    public ProcessTree(Dictionary<int, int> parents, Dictionary<int, ProcInfo>? info = null)
+    /// <param name="resolveInfo">Complète à la demande les informations d'un processus (Windows : date de démarrage, coûteuse à lire pour tous les processus).</param>
+    public ProcessTree(Dictionary<int, int> parents, Dictionary<int, ProcInfo>? info = null, Func<int, ProcInfo?>? resolveInfo = null)
     {
         _parents = parents;
         _info = info ?? new Dictionary<int, ProcInfo>();
+        _resolveInfo = resolveInfo;
     }
 
     public bool Exists(int pid) => _parents.ContainsKey(pid);
 
-    public ProcInfo? InfoOf(int pid) => _info.GetValueOrDefault(pid);
+    public ProcInfo? InfoOf(int pid)
+    {
+        if (_info.TryGetValue(pid, out var known)) return known;
+        if (_resolveInfo is null || !_parents.ContainsKey(pid) || !_resolved.Add(pid)) return null;
+        var resolved = _resolveInfo(pid);
+        if (resolved != null) _info[pid] = resolved;
+        return resolved;
+    }
 
     /// <summary>Le processus lui-même puis ses ancêtres, jusqu'à la racine.</summary>
     public IEnumerable<int> SelfAndAncestors(int pid)
