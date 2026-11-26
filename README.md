@@ -1,11 +1,167 @@
 # Sémaphore
 
-Gestionnaire de sessions Claude Code : console (`sem`) + PWA, alimentés par un démon local (`sem serve`).
+`sem` est un outil console .NET 10 qui pilote vos sessions Claude Code dans tmux : un tableau de bord unique pour voir ce que fait chaque session, l'ouvrir, lui écrire, la compacter, la vider ou la fermer.
 
-- Maquette navigable : `maquette/index.html` (publiée : https://claude.ai/artifact/8xopzBpuuvfkhEn8jp5AZJ)
-- Statut : maquette + lot 1 (console `sem`, ci-dessous). Démon `sem serve` et PWA : à venir.
+```
+Sémaphore 0.7.0                                                                21:06
+5 h  3,7 M   ·   jour  4,3 M   ·   semaine  21,1 M   (hors cache lu)
 
-## Sources de données (vérifiées sur l'iMac le 2026-11-26)
+Sessions actives (3)                                   ╭─Statistiques──────────────────────────╮
+   session              état          lieu   contexte  │ Forfait                               │
+   ▶ CyManage           ○ inactive    sem:1  ░░░░░  5% │ 5 h  34 %  ██░░░  ↻ 22:18 (dans 1 h 11)│
+     CyMagine           ○ inactive    sem:11 ██░░░ 48% │ 7 j  12 %  █░░░░  ↻ dim. 22:06 (dans 3 j)│
+     sem                ● en cours    sem:3  ██░░░ 31% │ Modèles · 7 j                         │
+                                                       │ sonnet-5-5  █████░░░  59 %            │
+                                                       │ Agents · 7 j                          │
+                                                       │ dotnet-developer █████░░░  67 %       │
+                                                       ╰───────────────────────────────────────╯
+```
+
+Maquette de l'interface : https://claude.ai/artifact/8xopzBpuuvfkhEn8jp5AZJ
+
+## Prérequis
+
+- macOS ou Linux. Windows uniquement via WSL (Claude Code et tmux doivent être installés dans WSL).
+- .NET 10 SDK.
+- tmux 3.0 ou plus (`brew install tmux`).
+- Claude Code (`claude` dans le PATH).
+
+## Installation
+
+Le paquet `Semaphore.Tool` est publié dans le registre NuGet privé du projet GitLab `phiphi67/semaphore` (id 89511581).
+
+1. Créez un jeton d'accès personnel GitLab avec le droit `read_api` (Paramètres utilisateur > Jetons d'accès).
+2. Déclarez la source NuGet :
+
+   ```bash
+   dotnet nuget add source "https://gitlab.com/api/v4/projects/89511581/packages/nuget/index.json" \
+     --name semaphore --username <utilisateur GitLab> --password <jeton> --store-password-in-clear-text
+   ```
+
+3. Installez l'outil (mise à jour : `dotnet tool update`) :
+
+   ```bash
+   dotnet tool install -g Semaphore.Tool --add-source semaphore
+   dotnet tool update -g Semaphore.Tool --add-source semaphore
+   ```
+
+4. Ajoutez `~/.dotnet/tools` au PATH :
+
+   ```bash
+   echo 'export PATH="$PATH:$HOME/.dotnet/tools"' >> ~/.zshrc
+   ```
+
+Installation depuis les sources :
+
+```bash
+dotnet pack src/Semaphore.Cli -c Release -o nupkg
+dotnet tool install -g --add-source ./nupkg Semaphore.Tool
+```
+
+## Usage du forfait (facultatif)
+
+Claude Code n'expose les limites de votre forfait que par son script de ligne d'état. Pour les afficher dans sem :
+
+```bash
+sem statusline --install
+```
+
+La commande affiche le bloc `statusLine` à ajouter à `~/.claude/settings.json` (sem ne modifie jamais ce fichier). Une fois ajouté, Claude Code appelle `sem statusline` : il enregistre pour sem le pourcentage du forfait sur 5 h et sur 7 jours (`~/.cache/semaphore/ratelimits.json`) et affiche une ligne courte en bas de chaque session Claude. Sans cette étape, le panneau indique « non disponible ».
+
+## Utilisation
+
+`sem` ouvre le poste de pilotage : il crée au besoin la session tmux `sem` avec le tableau de bord en fenêtre 0 (jamais plus d'un), puis s'y rattache. Chaque session Claude est une fenêtre suivante.
+
+### Tableau de bord
+
+| Touche | Effet |
+|---|---|
+| `↑` `↓` | choisir une session |
+| `⏎` | ouvrir la session sélectionnée |
+| clic | sélectionner une session |
+| double-clic, ou clic sur la ligne déjà sélectionnée | ouvrir la session |
+| molette | changer de session |
+| `v` | détail de la session |
+| `a` | sous-agents |
+| `n` | nouvelle session |
+| `s` | envoyer un message |
+| `c` | `/compact` |
+| `x` | `/clear` |
+| `f` | fermer la session |
+| `h` | afficher / masquer les sessions vides |
+| `d` | densité aérée / compacte (mémorisée) |
+| `?` | aide complète |
+| `q` | détacher le client (tout continue de tourner) |
+| `Q` | quitter le tableau de bord (avec confirmation) |
+
+Le panneau de statistiques est à droite du tableau (dessous sous 130 colonnes, masqué en mode compact sous 100 colonnes).
+
+### Raccourcis tmux
+
+| Raccourci | Effet |
+|---|---|
+| `Ctrl+b 0` | retour au tableau de bord (rappelé dans la barre d'état) |
+| `Ctrl+b n` / `Ctrl+b p` | session suivante / précédente |
+| `Ctrl+b l` | session précédemment consultée |
+| `Ctrl+b w` | liste des fenêtres (sessions) |
+| `Ctrl+b d` | quitter tmux sans rien arrêter ; `sem` s'y rattache de nouveau |
+| clic sur une fenêtre de la barre du bas | aller à cette session |
+| molette | remonter l'historique (`q` pour en sortir) |
+| `Option` (iTerm2) ou `Fn` (Terminal) maintenu | sélectionner du texte à la souris |
+
+La souris n'est activée que pour la session tmux `sem`.
+
+## Commandes
+
+`<s>` désigne une session : préfixe de sessionId, nom de fenêtre ou partie du nom.
+
+| Commande | Rôle | Exemple |
+|---|---|---|
+| `sem ls [--json] [--all]` | liste des sessions (état, contexte, tokens, agents, dernière question) ; `--all` inclut les sessions vides | `sem ls --json` |
+| `sem show <s>` | questions, contexte, tokens par tour, agents | `sem show cymanage` |
+| `sem agents <s> [--full]` | sous-agents : type, consigne, outils, tokens, durée, rapport | `sem agents cymanage --full` |
+| `sem usage` | tokens sur 5 h / jour / 7 jours par modèle, forfait, modèles et agents les plus utilisés | `sem usage` |
+| `sem new <projet\|chemin> [options]` | nouvelle session dans une fenêtre tmux | `sem new quorum -n "Correctif" --model sonnet --effort high` |
+| `sem go <s>` | ouvre la fenêtre de la session (la rouvre si besoin) | `sem go cymanage` |
+| `sem send <s> "texte"` | envoie un message à la session | `sem send cymanage "lance les tests"` |
+| `sem compact <s> [instructions]` | envoie `/compact` | `sem compact cymanage "garde le plan"` |
+| `sem clear <s> [--yes]` | envoie `/clear` | `sem clear cymanage --yes` |
+| `sem close <s> [--yes]` | ferme la session après confirmation | `sem close cymanage` |
+| `sem statusline [--install]` | ligne d'état Claude Code ; `--install` affiche le bloc à ajouter à `settings.json` | `sem statusline --install` |
+| `sem --version` (`-v`) | version installée | `sem --version` |
+
+Options de `sem new` : `-n` (nom), `-m` (message initial), `--model`, `--effort`, `--agent`, `--permission-mode`, `--worktree`, `--from <s>` (reprise d'une session), `--bg` (session en arrière-plan).
+
+Les envois (`send`, `compact`, `clear`) ne fonctionnent que pour une session lancée dans tmux ; ils sont refusés si le panneau a changé, et `--yes` confirme quand la session attend une réponse. `sem close` arrête proprement la session (conversation conservée pour une session en arrière-plan) et refuse hors tmux : aucun signal n'est jamais envoyé.
+
+Variables d'environnement : `SEM_TMUX_SESSION` (défaut `sem`), `SEM_PROJECTS` (défaut `~/Projects`), `SEM_CONTEXT_MAX` / `SEM_CONTEXT_MAX_1M` (tailles de contexte, 200 000 / 1 000 000), `SEM_CONTEXT_1M_MODELS` (modèles à contexte 1 M).
+
+## Bon à savoir
+
+- Les sessions en arrière-plan sont affichées par `claude attach` : fermer la fenêtre n'arrête rien.
+- Les sessions restent vivantes onglets fermés, et accessibles depuis un mobile (Remote Control), tant que la machine est éveillée.
+- Au premier lancement dans un dossier, Claude Code pose la question de confiance du dossier. `sem new` prévient si le dossier n'est pas approuvé, sans jamais valider à votre place.
+- Après une mise à jour de sem, le tableau de bord est relancé automatiquement.
+
+## Publication
+
+Chaque push sur `main` dont la version (`Directory.Build.props`) n'a pas encore d'étiquette publie le paquet NuGet, crée l'étiquette `vX.Y.Z` et une Release GitLab dont les notes viennent de `CHANGELOG.md`.
+
+Pour publier : monter la version, ajouter la section `## [X.Y.Z]` au `CHANGELOG.md`, pousser sur `main`.
+
+## Développement
+
+```
+src/Semaphore.Core   lecture des sessions et transcriptions, index d'usage, intégration tmux
+src/Semaphore.Cli    outil `sem` : tableau de bord et commandes
+tests/               tests xUnit
+```
+
+```bash
+dotnet test
+```
+
+Sources de données lues dans `~/.claude` :
 
 | Besoin | Source |
 |---|---|
@@ -14,62 +170,7 @@ Gestionnaire de sessions Claude Code : console (`sem`) + PWA, alimentés par un 
 | Tokens par tour | `message.usage` des messages assistant (input, output, cache_read, cache_creation) |
 | Taille du contexte | usage du dernier tour (input + cache_read + cache_creation) |
 | Sous-agents | `<sessionId>/subagents/agent-*.jsonl` |
-| Fin de tâche / attente | hooks `Stop`, `Notification`, `SubagentStop` → POST vers `sem serve` |
-| Créer une session | `tmux new-window` + `claude -n --model --effort --agent --permission-mode --worktree` (options vérifiées) |
-| Envoyer message, /clear, /compact | `tmux send-keys` (exige que les sessions tournent dans tmux) |
-| Usage global 5 h / semaine | pas d'API publique → repli : somme des tokens locaux |
+| Sessions en arrière-plan | `claude agents --json --all`, `~/.claude/jobs/<jobId>/state.json` |
+| Limites du forfait | `~/.cache/semaphore/ratelimits.json`, alimenté par `sem statusline` |
 
-## Points ouverts
-
-1. Recouvrement avec l'existant : Remote Control + notifications push natives sont déjà activés dans `~/.claude/settings.json`.
-2. Interaction : imposer tmux, ou passer par le SDK (`claude -p --resume`), incompatible avec une TUI ouverte en parallèle.
-3. Accès distant : Tailscale (le démon peut écrire dans les sessions, ne pas l'exposer publiquement).
-4. Stack : à décider (proposition : .NET minimal API + Angular PWA, cohérent avec Quorum/SGeelt).
-
-## Console
-
-Outil .NET 10 (`sem`) qui pilote les sessions Claude Code dans une session tmux dédiée (`sem`) : le tableau de bord est la fenêtre 0, puis une fenêtre par session. Prérequis : `tmux` (Homebrew) et `claude` dans le PATH.
-
-Installation :
-
-```bash
-dotnet pack src/Semaphore.Cli -c Release -o ./nupkg
-dotnet tool install -g Semaphore.Tool --add-source ./nupkg   # mise à jour : dotnet tool update -g ...
-```
-
-## Utilisation
-
-`sem` ouvre le poste de pilotage : il crée au besoin la session tmux `sem` et son tableau de bord en fenêtre 0 (jamais plus d'un), puis s'y rattache. Les sessions Claude sont les fenêtres suivantes.
-
-| Raccourci | Effet |
-|---|---|
-| `Ctrl+b 0` | retour au tableau de bord (rappelé dans la barre d'état de tmux) |
-| `Ctrl+b n` / `Ctrl+b p` | session suivante / précédente |
-| `Ctrl+b w` | liste des fenêtres (sessions) |
-| `Ctrl+b d` | quitter tmux sans rien arrêter ; `sem` s'y rattache de nouveau |
-| `q` (tableau de bord) | détache le client, tout continue de tourner ; `Q` quitte le tableau de bord (avec confirmation) |
-
-La souris est activée pour la seule session `sem` : clic sur une fenêtre dans la barre du bas pour y aller, molette pour remonter l'historique (`q` pour en sortir) ; maintenir Option (iTerm2) ou Fn (Terminal) pour sélectionner du texte. `?` affiche l'aide complète des touches du tableau de bord.
-
-Une fenêtre déjà en position 0 est déplacée, jamais fermée ; les nouvelles sessions ne prennent jamais l'index 0.
-
-Tableau de bord : clic sur une ligne pour sélectionner une session, clic sur la ligne déjà sélectionnée (ou double-clic) pour l'ouvrir, molette pour changer de session. À droite du tableau (en dessous sous 130 colonnes, masqué en compact sous 100) : usage du forfait (5 h et 7 jours, avec heure de réinitialisation et temps restant), modèles et agents les plus utilisés sur 7 jours (`sem usage` affiche les mêmes blocs).
-
-Usage du forfait : Claude Code ne l'expose que via le script de ligne d'état. `sem statusline --install` affiche le bloc `statusLine` à ajouter à `~/.claude/settings.json` (sem ne modifie jamais ce fichier) ; `sem statusline` enregistre alors les limites dans `~/.cache/semaphore/ratelimits.json`. Sans cela, le panneau indique « non disponible ».
-
-Commandes (`<s>` = id court, préfixe de sessionId, nom de fenêtre ou partie du nom) :
-
-| Commande | Rôle |
-|---|---|
-| `sem` | ouvre le poste de pilotage (tableau de bord en fenêtre 0 de la session tmux `sem`) ; touches du tableau de bord : ↑↓ choisir, ⏎ basculer, n nouvelle, v détail, c /compact, x /clear, a agents, s envoyer, f fermer, h sessions vides, d densité (aérée/compacte, mémorisée), q détacher, Q quitter |
-| `sem ls [--json] [--all]` | liste des sessions (état, contexte, tokens, agents, dernière question) ; `--all` affiche aussi les sessions vides ; le JSON expose `needs`, `detail`, `result` |
-| `sem show <s>` | questions, contexte, tokens par tour, agents |
-| `sem agents <s> [--full]` | sous-agents : type, consigne, outils, tokens, durée, rapport |
-| `sem usage` | tokens sur 5 h / aujourd'hui / 7 jours par modèle, puis forfait, modèles et agents les plus utilisés |
-| `sem statusline [--install]` | ligne d'état de Claude Code : enregistre les limites du forfait ; `--install` affiche le bloc à ajouter à `settings.json` |
-| `sem new <projet\|chemin> [-n] [-m] [--model] [--effort] [--agent] [--permission-mode] [--worktree] [--from <s>] [--bg]` | nouvelle session dans une fenêtre tmux |
-| `sem close <s> [--yes]` | ferme une session après confirmation : bg = `claude stop` (conversation conservée) puis fermeture des fenêtres d'attache ; dans tmux = `/exit` puis suppression de la fenêtre morte ; hors tmux = refus (jamais de signal) |
-| `sem go <s>` | sélectionne la fenêtre de la session (`select-window`/`switch-client` dans tmux, sinon `attach`) ; rouvre une session hors tmux (`claude attach` / `claude --resume`) |
-| `sem send <s> "texte"`, `sem compact <s> [instructions]`, `sem clear <s> [--yes]` | écrit dans la session via `tmux send-keys` (session dans tmux uniquement ; refusé si le panneau a changé ; `--yes` pour confirmer quand la session attend une réponse) |
-
-Variables : `SEM_TMUX_SESSION` (défaut `sem`), `SEM_PROJECTS` (défaut `~/Projects`), `SEM_CONTEXT_MAX` / `SEM_CONTEXT_MAX_1M` (tailles de contexte, 200 000 / 1 000 000). L'index d'usage est mis en cache dans `~/.cache/semaphore/`.
+Le cache de l'index d'usage est dans `~/.cache/semaphore/`.
