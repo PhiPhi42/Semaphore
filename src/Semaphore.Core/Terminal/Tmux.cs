@@ -5,7 +5,7 @@ using Semaphore.Core.Processes;
 public sealed record TmuxPane(
     string Session, int WindowIndex, string WindowName, string PaneId, int PanePid,
     string? CurrentCommand = null, bool InMode = false, string? SemName = null,
-    string? StartCommand = null, bool Dead = false, string? SemAttach = null, string? SemSession = null)
+    string? StartCommand = null, bool Dead = false, string? SemAttach = null, string? SemSession = null, string? SemRole = null)
 {
     /// <summary>Cible de fenêtre au format tmux (<c>session:index</c>).</summary>
     public string WindowTarget => $"{Session}:{WindowIndex}";
@@ -21,8 +21,17 @@ public interface ITmux
 
     bool HasSession(string session);
 
-    /// <summary>Crée une fenêtre (et la session si besoin) sans la sélectionner ; renvoie sa cible <c>session:index</c>.</summary>
-    string CreateWindow(string session, string windowName, string workingDirectory, IReadOnlyList<string> command);
+    /// <summary>
+    /// Crée une fenêtre (et la session si besoin) sans la sélectionner ; renvoie sa cible <c>session:index</c>.
+    /// Sans <paramref name="index"/>, la fenêtre prend le premier index libre à partir de 1 : l'index 0 est réservé au tableau de bord.
+    /// </summary>
+    string CreateWindow(string session, string windowName, string workingDirectory, IReadOnlyList<string> command, int? index = null);
+
+    /// <summary>Déplace une fenêtre vers un autre index (<c>move-window</c>), sans la sélectionner ni la fermer.</summary>
+    void MoveWindow(string sourceTarget, string destinationTarget);
+
+    /// <summary>Détache le client tmux courant : tout continue de tourner.</summary>
+    void DetachClient();
 
     /// <summary>
     /// Tape <paramref name="text"/> littéralement dans le panneau puis valide avec Entrée. Les caractères de contrôle sont retirés.
@@ -60,7 +69,7 @@ public interface ITmux
 
 public sealed class Tmux : ITmux
 {
-    private const string ListFormat = "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{pane_in_mode}\t#{pane_current_command}\t#{@sem-name}\t#{@sem-attach}\t#{@sem-session}\t#{pane_dead}\t#{pane_start_command}\t#{window_name}";
+    private const string ListFormat = "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{pane_in_mode}\t#{pane_current_command}\t#{@sem-name}\t#{@sem-attach}\t#{@sem-session}\t#{pane_dead}\t#{pane_start_command}\t#{@sem-role}\t#{window_name}";
     private const string TargetFormat = "#{session_name}:#{window_index}";
 
     private readonly IProcessRunner _runner;
@@ -93,9 +102,12 @@ public sealed class Tmux : ITmux
         var panes = new List<TmuxPane>();
         foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
-            var parts = line.TrimEnd('\r').Split('\t', 12);
+            var parts = line.TrimEnd('\r').Split('\t', 13);
             if (parts.Length < 5 || !int.TryParse(parts[1], out var index) || !int.TryParse(parts[2], out var pid)) continue;
-            if (parts.Length >= 12) // session, index, pid, pane_id, in_mode, commande, @sem-name, @sem-attach, @sem-session, dead, start_command, fenêtre
+            if (parts.Length >= 13) // session, index, pid, pane_id, in_mode, commande, @sem-name, @sem-attach, @sem-session, dead, start_command, @sem-role, fenêtre
+                panes.Add(new TmuxPane(parts[0], index, parts[12], parts[3], pid, parts[5], parts[4] == "1", NullIfEmpty(parts[6]),
+                    NullIfEmpty(parts[10]), parts[9] == "1", NullIfEmpty(parts[7]), NullIfEmpty(parts[8]), NullIfEmpty(parts[11])));
+            else if (parts.Length == 12) // avant @sem-role
                 panes.Add(new TmuxPane(parts[0], index, parts[11], parts[3], pid, parts[5], parts[4] == "1", NullIfEmpty(parts[6]),
                     NullIfEmpty(parts[10]), parts[9] == "1", NullIfEmpty(parts[7]), NullIfEmpty(parts[8])));
             else if (parts.Length >= 8) // session, index, pid, pane_id, in_mode, commande, @sem-name, nom de fenêtre
@@ -186,11 +198,11 @@ public sealed class Tmux : ITmux
     public bool HasSession(string session) =>
         IsAvailable && _runner.Run(Binary, ["has-session", "-t", "=" + session]).Success;
 
-    public string CreateWindow(string session, string windowName, string workingDirectory, IReadOnlyList<string> command)
+    public string CreateWindow(string session, string windowName, string workingDirectory, IReadOnlyList<string> command, int? index = null)
     {
         var args = new List<string>();
         if (HasSession(session))
-            args.AddRange(["new-window", "-d", "-t", session + ":"]);
+            args.AddRange(["new-window", "-d", "-t", $"{session}:{index ?? FirstFreeIndex(session)}"]);
         else
             args.AddRange(["new-session", "-d", "-s", session]);
         args.AddRange(["-n", windowName, "-c", workingDirectory, "-P", "-F", TargetFormat, "--"]);
@@ -205,6 +217,31 @@ public sealed class Tmux : ITmux
         KeepWindowOnFailure(target);
         _runner.Run(Binary, WindowFormatArgs(target)); // affichage cosmétique : un échec est sans conséquence
         return target;
+    }
+
+    // Premier index libre à partir de 1 : l'index 0 appartient au tableau de bord.
+    private int FirstFreeIndex(string session)
+    {
+        var used = new HashSet<int>();
+        var result = _runner.Run(Binary, ["list-windows", "-t", "=" + session, "-F", "#{window_index}"]);
+        if (result.Success)
+            foreach (var line in result.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                if (int.TryParse(line.Trim(), out var i)) used.Add(i);
+        var free = 1;
+        while (used.Contains(free)) free++;
+        return free;
+    }
+
+    public void MoveWindow(string sourceTarget, string destinationTarget)
+    {
+        var result = _runner.Run(Binary, ["move-window", "-d", "-s", "=" + sourceTarget, "-t", "=" + destinationTarget]);
+        if (!result.Success) throw new SemException($"tmux : échec du déplacement de la fenêtre ({FirstLine(result.StdErr)}).");
+    }
+
+    public void DetachClient()
+    {
+        var result = _runner.Run(Binary, ["detach-client"]);
+        if (!result.Success) throw new SemException($"tmux : échec du détachement ({FirstLine(result.StdErr)}).");
     }
 
     /// <summary>La fenêtre reste affichée si claude s'arrête en erreur (« failed » : tmux ≥ 3.3, sinon « on »).</summary>
@@ -227,13 +264,16 @@ public sealed class Tmux : ITmux
 
     public void Go(string windowTarget)
     {
+        var session = windowTarget[..windowTarget.LastIndexOf(':')];
+        var exact = "=" + windowTarget; // « = » : nom de session exact
         if (InsideTmux)
         {
-            Check(_runner.Run(Binary, ["switch-client", "-t", windowTarget]), "le changement de fenêtre");
+            // Même session : simple sélection de fenêtre (Ctrl+b l, Ctrl+b 0… fonctionnent) ; sinon, changement de session.
+            if (CurrentSession() == session) Check(_runner.Run(Binary, ["select-window", "-t", exact]), "la sélection de la fenêtre");
+            else Check(_runner.Run(Binary, ["switch-client", "-t", exact]), "le changement de fenêtre");
             return;
         }
-        var session = windowTarget[..windowTarget.LastIndexOf(':')];
-        Check(_runner.Run(Binary, ["select-window", "-t", windowTarget]), "la sélection de la fenêtre");
+        Check(_runner.Run(Binary, ["select-window", "-t", exact]), "la sélection de la fenêtre");
         _runner.RunInteractive(Binary, ["attach-session", "-t", "=" + session]); // « = » : nom exact
     }
 

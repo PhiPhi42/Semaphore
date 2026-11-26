@@ -1,16 +1,10 @@
 namespace Semaphore.Core.Terminal;
 
-/// <summary>Raccourci tmux pour revenir au tableau de bord depuis une session.</summary>
+/// <summary>Raccourci tmux pour revenir au tableau de bord (fenêtre 0 de la session sem) depuis une session.</summary>
 public static class ReturnHint
 {
-    /// <summary>
-    /// Hors tmux (sem a fait un <c>attach</c>) : détacher, <c>Ctrl+b d</c>. Dans tmux (<c>switch-client</c>) : fenêtre précédente,
-    /// <c>Ctrl+b l</c>, ou, si le tableau de bord tourne dans une autre session tmux que celle de sem, session précédente, <c>Ctrl+b L</c>.
-    /// </summary>
-    public static string Shortcut(bool insideTmux, string? currentSession, string semSession) =>
-        !insideTmux ? "Ctrl+b d"
-        : currentSession is null || currentSession == semSession ? "Ctrl+b l"
-        : "Ctrl+b L";
+    /// <summary>Le tableau de bord vit dans la fenêtre 0 de la session sem : le retour est toujours le même.</summary>
+    public const string Shortcut = "Ctrl+b 0";
 
-    public static string Text(string shortcut, string semName = "sem") => $"{shortcut} → retour à {semName}";
+    public const string Text = Shortcut + " → tableau de bord";
 }

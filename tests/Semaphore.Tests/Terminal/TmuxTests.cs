@@ -58,7 +58,7 @@ public class TmuxTests
         var call = Assert.Single(_runner.Calls);
         Assert.Equal(Bin, call.FileName);
         Assert.Equal(
-            ["list-panes", "-a", "-F", "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{pane_in_mode}\t#{pane_current_command}\t#{@sem-name}\t#{@sem-attach}\t#{@sem-session}\t#{pane_dead}\t#{pane_start_command}\t#{window_name}"],
+            ["list-panes", "-a", "-F", "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{pane_in_mode}\t#{pane_current_command}\t#{@sem-name}\t#{@sem-attach}\t#{@sem-session}\t#{pane_dead}\t#{pane_start_command}\t#{@sem-role}\t#{window_name}"],
             call.Args);
     }
 
@@ -115,18 +115,23 @@ public class TmuxTests
     [Fact]
     public void CreateWindow_dans_une_session_existante_utilise_new_window_avec_les_arguments_exacts()
     {
-        _runner.Handler = call => call.Args[0] == "has-session" ? new ProcessResult(0, "", "") : new ProcessResult(0, "sem:5\n", "");
+        _runner.Handler = call => call.Args[0] switch
+        {
+            "has-session" => new ProcessResult(0, "", ""),
+            "list-windows" => new ProcessResult(0, "0\n1\n", ""), // 0 = tableau de bord, 1 = une session : la suivante prend 2
+            _ => new ProcessResult(0, "sem:5\n", "")
+        };
 
         var target = NewTmux().CreateWindow("sem", "quorum", "/Users/p/Projects/quorum",
             ["/usr/local/bin/claude", "--model", "opus", "--", "-x"]);
 
         Assert.Equal("sem:5", target);
-        Assert.Equal(4, _runner.Calls.Count); // has-session, new-window, remain-on-exit, formats de la barre d'état
-        Assert.Equal(["set-option", "-w", "-t", "sem:5", "remain-on-exit", "failed"], _runner.Calls[2].Args);
+        Assert.Equal(5, _runner.Calls.Count); // has-session, list-windows, new-window, remain-on-exit, formats de la barre d'état
+        Assert.Equal(["set-option", "-w", "-t", "sem:5", "remain-on-exit", "failed"], _runner.Calls[3].Args);
         Assert.Equal(
-            ["new-window", "-d", "-t", "sem:", "-n", "quorum", "-c", "/Users/p/Projects/quorum", "-P", "-F", Format, "--",
+            ["new-window", "-d", "-t", "sem:2", "-n", "quorum", "-c", "/Users/p/Projects/quorum", "-P", "-F", Format, "--",
              "/usr/local/bin/claude", "--model", "opus", "--", "-x"],
-            _runner.Calls[1].Args);
+            _runner.Calls[2].Args);
         Assert.All(_runner.Calls, c => Assert.Equal(Bin, c.FileName));
     }
 
@@ -164,7 +169,7 @@ public class TmuxTests
 
         NewTmux().CreateWindow("sem", "w", "/tmp", ["claude", "message avec $(rm -rf /) ; et 'quotes'"]);
 
-        Assert.Equal("message avec $(rm -rf /) ; et 'quotes'", _runner.Calls[1].Args[^1]);
+        Assert.Equal("message avec $(rm -rf /) ; et 'quotes'", _runner.Calls.First(c => c.Args[0] == "new-window").Args[^1]);
     }
 
     // ---- send-keys -----------------------------------------------------------------------------------------------
@@ -222,9 +227,10 @@ public class TmuxTests
     [Fact]
     public void Go_dans_tmux_utilise_switch_client()
     {
+        // display-message ne donne pas de session (sortie vide) : on change de session avec switch-client
         NewTmux(insideTmux: true).Go("sem:3");
 
-        Assert.Equal(["switch-client", "-t", "sem:3"], _runner.Calls.Single().Args);
+        Assert.Equal(["switch-client", "-t", "=sem:3"], _runner.Calls.Last().Args);
         Assert.Empty(_runner.InteractiveCalls);
     }
 
@@ -233,7 +239,7 @@ public class TmuxTests
     {
         NewTmux(insideTmux: false).Go("sem:3");
 
-        Assert.Equal(["select-window", "-t", "sem:3"], _runner.Calls.Single().Args);
+        Assert.Equal(["select-window", "-t", "=sem:3"], _runner.Calls.Single().Args);
         var attach = Assert.Single(_runner.InteractiveCalls);
         Assert.Equal(Bin, attach.FileName);
         Assert.Equal(["attach-session", "-t", "=sem"], attach.Args);

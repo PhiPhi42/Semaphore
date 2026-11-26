@@ -93,7 +93,7 @@ public sealed class GoCommand : Command<SessionArgSettings>
     public override int Execute(CommandContext context, SessionArgSettings settings, CancellationToken cancellationToken)
     {
         var session = _catalog.Find(settings.Session);
-        AnsiConsole.MarkupLine($"[grey]Pour revenir : [/][cyan]{Markup.Escape(_actions.ReturnShortcut())}[/]");
+        AnsiConsole.MarkupLine($"[grey]Pour revenir : [/][cyan]{Markup.Escape(_actions.ReturnShortcut())}[/] [grey](tableau de bord)[/]");
         _actions.Go(session);
         return 0;
     }

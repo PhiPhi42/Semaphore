@@ -32,6 +32,7 @@ public sealed class SessionActions
     private readonly IProcessTable? _processes;
     private readonly TrustChecker? _trust;
     private readonly IProcessRunner? _runner;
+    private readonly ControlPost? _control;
     private readonly Action<TimeSpan> _sleep;
 
     private const int CloseWaitAttempts = 20; // 20 x 250 ms = 5 s au plus pour que claude quitte
@@ -44,8 +45,9 @@ public sealed class SessionActions
 
     /// <param name="processes">Si fourni, permet de revérifier avant chaque envoi que le panneau héberge bien le processus claude.</param>
     public SessionActions(ITmux tmux, SemOptions options, Func<string?>? locateClaude = null, IProcessTable? processes = null, TrustChecker? trust = null,
-        IProcessRunner? runner = null, Action<TimeSpan>? sleep = null)
+        IProcessRunner? runner = null, Action<TimeSpan>? sleep = null, ControlPost? control = null)
     {
+        _control = control;
         _tmux = tmux;
         _options = options;
         _locateClaude = locateClaude ?? (() => ExecutableLocator.Find("claude"));
@@ -142,7 +144,7 @@ public sealed class SessionActions
 
         // Une fenêtre affiche peut-être déjà cette session (vue périmée, ou créée avant le dernier rafraîchissement) :
         // on la réutilise au lieu d'en ouvrir une nouvelle ; si son panneau est mort (remain-on-exit), on le relance.
-        if (WindowMatcher.Find(_tmux.ListPanes(), session.JobId, session.SessionId) is { } existing)
+        if (WindowMatcher.Find(_tmux.SessionPanes(), session.JobId, session.SessionId) is { } existing)
         {
             if (existing.Dead) _tmux.RespawnPane(existing.PaneId);
             return existing.WindowTarget;
@@ -208,8 +210,11 @@ public sealed class SessionActions
         return renamed;
     }
 
-    /// <summary>Raccourci tmux pour revenir à sem depuis une session, selon d'où sem a été lancé.</summary>
-    public string ReturnShortcut() => ReturnHint.Shortcut(_tmux.InsideTmux, _tmux.CurrentSession(), _options.TmuxSession);
+    /// <summary>Raccourci pour revenir au tableau de bord (fenêtre 0 de la session sem) depuis une session.</summary>
+    public string ReturnShortcut() => ReturnHint.Shortcut;
+
+    /// <summary>Détache le client tmux courant (les sessions continuent de tourner).</summary>
+    public void Detach() => _tmux.DetachClient();
 
     /// <summary>
     /// Noms de fenêtres et barre d'état (raccourci de retour) de la session tmux de Sémaphore. Purement cosmétique :
@@ -221,7 +226,7 @@ public sealed class SessionActions
         catch (SemException) { /* cosmétique */ }
 
         if (!configureStatus) return;
-        try { _tmux.ConfigureStatus(_options.TmuxSession, ReturnHint.Text(ReturnShortcut(), _options.TmuxSession)); }
+        try { _tmux.ConfigureStatus(_options.TmuxSession, ReturnHint.Text); }
         catch (SemException) { /* cosmétique : ne bloque jamais la bascule */ }
     }
 
@@ -229,7 +234,9 @@ public sealed class SessionActions
     private void SwitchTo(string target)
     {
         var colon = target.LastIndexOf(':');
-        RefreshTmuxChrome(configureStatus: colon > 0 && target[..colon] == _options.TmuxSession);
+        var inSem = colon > 0 && target[..colon] == _options.TmuxSession;
+        if (inSem) EnsureDashboard();
+        RefreshTmuxChrome(configureStatus: inSem);
         _tmux.Go(target);
     }
 
@@ -289,7 +296,7 @@ public sealed class SessionActions
             throw new SemException($"claude stop a échoué : {FirstLine(result.StdErr, result.StdOut)}");
 
         // Les fenêtres « claude attach » qui l'affichaient n'ont plus d'objet.
-        var windows = _tmux.ListPanes()
+        var windows = _tmux.SessionPanes()
             .Where(p => WindowMatcher.ShowsSession(p, session.JobId, session.SessionId))
             .Select(p => p.WindowTarget).Distinct().ToList();
         var closed = 0;
@@ -364,9 +371,17 @@ public sealed class SessionActions
         return pane;
     }
 
+    private void EnsureDashboard()
+    {
+        if (_control is not { Enabled: true }) return;
+        try { _control.EnsureDashboardWindow(); }
+        catch (SemException) { /* le poste de pilotage est un confort : ne bloque jamais une bascule ni une création */ }
+    }
+
     private string OpenWindow(string slug, string dir, IReadOnlyList<string> command, string? semName, string? attachId = null, string? sessionId = null)
     {
         // Le nom de la fenêtre est celui de la session (@sem-name) ; à défaut, le slug du dossier.
+        EnsureDashboard(); // la session sem a toujours son tableau de bord en fenêtre 0 : les sessions Claude viennent après
         var existing = _tmux.ListPanes().Where(p => p.Session == _options.TmuxSession).Select(p => p.WindowName);
         var name = Slug.Unique(string.IsNullOrWhiteSpace(semName) ? slug : Slug.WindowName(semName), existing);
         var target = _tmux.CreateWindow(_options.TmuxSession, name, dir, command);

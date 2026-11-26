@@ -91,7 +91,7 @@ public sealed class SessionCatalog
     private List<SessionView> LoadCore(IReadOnlyDictionary<string, AgentEntry> agents)
     {
         var tree = _processes.Snapshot();
-        var panes = _tmux.ListPanes();
+        var panes = _tmux.SessionPanes(); // la fenêtre du tableau de bord n'est pas une session
         var panesByPid = new Dictionary<int, TmuxPane>();
         foreach (var pane in panes) panesByPid[pane.PanePid] = pane;
 

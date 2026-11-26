@@ -148,11 +148,19 @@ public sealed class FakeTmux : ITmux
     public IReadOnlyList<TmuxPane> ListPanes() => Panes;
     public bool HasSession(string session) => Panes.Any(p => p.Session == session);
 
-    public string CreateWindow(string session, string windowName, string workingDirectory, IReadOnlyList<string> command)
+    public string CreateWindow(string session, string windowName, string workingDirectory, IReadOnlyList<string> command, int? index = null)
     {
         Created.Add((session, windowName, workingDirectory, command.ToList()));
-        return NextTarget;
+        CreatedIndexes.Add(index);
+        Operations.Add($"create:{(index is null ? "auto" : index.ToString())}:{windowName}");
+        return index is null ? NextTarget : $"{session}:{index}";
     }
+
+    public List<int?> CreatedIndexes { get; } = [];
+    public List<(string From, string To)> Moves { get; } = [];
+    public int Detaches { get; private set; }
+    public void MoveWindow(string sourceTarget, string destinationTarget) { Moves.Add((sourceTarget, destinationTarget)); Operations.Add($"move:{sourceTarget}->{destinationTarget}"); }
+    public void DetachClient() => Detaches++;
 
     public void SendLine(string paneId, string text, bool clearInputFirst = false)
     {

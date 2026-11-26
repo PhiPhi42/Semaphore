@@ -31,6 +31,7 @@ services.AddSingleton<JobStateReader>();
 services.AddSingleton<SessionCatalog>();
 services.AddSingleton<TrustChecker>();
 services.AddSingleton<SessionLauncher>();
+services.AddSingleton(sp => new ControlPost(sp.GetRequiredService<ITmux>(), sp.GetRequiredService<SemOptions>(), DashboardCommandLine.Build()));
 services.AddSingleton<SessionActions>();
 services.AddSingleton(sp => new UsageIndex(sp.GetRequiredService<ClaudePaths>(), sp.GetRequiredService<TimeProvider>(), ClaudePaths.DefaultCacheDir()));
 services.AddSingleton<DetailRenderer>();
@@ -42,6 +43,7 @@ app.Configure(config =>
     config.SetApplicationName("sem");
     config.SetApplicationVersion(AppInfo.Version);
     config.SetHelpProvider(new SemHelpProvider(config.Settings));
+    config.AddCommand<DashboardCommand>("dashboard").IsHidden().WithDescription("Tableau de bord (usage interne : fenêtre 0 de tmux).");
     config.AddCommand<LsCommand>("ls").WithDescription("Liste les sessions Claude Code.");
     config.AddCommand<ShowCommand>("show").WithDescription("Détail d'une session : questions, contexte, tokens par tour, agents.");
     config.AddCommand<AgentsCommand>("agents").WithDescription("Sous-agents d'une session.");

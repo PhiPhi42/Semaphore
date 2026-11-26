@@ -2,6 +2,7 @@ using Semaphore.Cli.Commands;
 using Semaphore.Cli.Rendering;
 using Semaphore.Core;
 using Semaphore.Core.Sessions;
+using Semaphore.Core.Terminal;
 using Semaphore.Core.Usage;
 using Spectre.Console;
 using Spectre.Console.Cli;
@@ -9,13 +10,24 @@ using Spectre.Console.Rendering;
 
 namespace Semaphore.Cli.Dashboard;
 
-/// <summary>Tableau de bord interactif (commande par défaut <c>sem</c>).</summary>
-public sealed class DashboardCommand : Command
+public sealed class DashboardSettings : CommandSettings
 {
+    /// <summary>Usage interne : exécute le tableau de bord lui-même (fenêtre 0 de la session tmux de Sémaphore).</summary>
+    [CommandOption("--inner")]
+    public bool Inner { get; init; }
+}
+
+/// <summary>
+/// Commande par défaut <c>sem</c> : ouvre le poste de pilotage (le tableau de bord vit dans la fenêtre 0 de la session tmux
+/// de Sémaphore). Avec <c>--inner</c> (fenêtre 0), ou sans tmux, exécute le tableau de bord interactif.
+/// </summary>
+public sealed class DashboardCommand : Command<DashboardSettings>
+{
+    private bool _inner;
     private static readonly TimeSpan RefreshEvery = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan UsageRefreshEvery = TimeSpan.FromSeconds(20);
 
-    private enum Key { None, Quit, Go, New, Detail, Compact, Clear, Agents, Send, Close }
+    private enum Key { None, Quit, Go, New, Detail, Compact, Clear, Agents, Send, Close, Detach, QuitHard }
 
     private readonly SessionCatalog _catalog;
     private readonly SessionActions _actions;
@@ -37,13 +49,15 @@ public sealed class DashboardCommand : Command
     private readonly DashboardRenderer _renderer2 = new();
     private readonly PreferencesStore _prefs;
     private readonly SessionLauncher _launcher;
+    private readonly ControlPost _control;
     private DensityMode _density;
     private string _returnShortcut = "Ctrl+b d";
 
     public DashboardCommand(
         SessionCatalog catalog, SessionActions actions, UsageIndex usage, DetailRenderer renderer,
-        SemOptions options, ClaudePaths paths, TimeProvider time, PreferencesStore prefs, SessionLauncher launcher)
+        SemOptions options, ClaudePaths paths, TimeProvider time, PreferencesStore prefs, SessionLauncher launcher, ControlPost control)
     {
+        _control = control;
         _launcher = launcher;
         _prefs = prefs;
         _catalog = catalog;
@@ -55,7 +69,7 @@ public sealed class DashboardCommand : Command
         _time = time;
     }
 
-    public override int Execute(CommandContext context, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, DashboardSettings settings, CancellationToken cancellationToken)
     {
         if (!AnsiConsole.Profile.Capabilities.Interactive || Console.IsInputRedirected || Console.IsOutputRedirected)
         {
@@ -65,9 +79,24 @@ public sealed class DashboardCommand : Command
             return 0;
         }
 
+        if (!settings.Inner && _control.Enabled)
+        {
+            // Poste de pilotage : le tableau de bord vit dans la fenêtre 0 de la session tmux de Sémaphore (jamais plus d'un).
+            try
+            {
+                _control.Open();
+                return 0;
+            }
+            catch (SemException ex)
+            {
+                AnsiConsole.MarkupLine($"[yellow]⚠ {Markup.Escape(ex.Message)} Tableau de bord local.[/]");
+            }
+        }
+
+        _inner = settings.Inner;
         _density = _prefs.Load().Density;
         _actions.RefreshTmuxChrome(); // noms de fenêtres + barre d'état dès le lancement
-        try { _returnShortcut = _actions.ReturnShortcut(); } catch (SemException) { /* tmux absent : raccourci par défaut */ }
+        _returnShortcut = _actions.ReturnShortcut();
         AnsiConsole.Status().Start("Lecture des sessions…", _ => Reload(force: true));
         // Un échec du premier chargement n'empêche pas d'ouvrir le tableau : l'erreur est affichée.
         Console.CursorVisible = false;
@@ -79,7 +108,7 @@ public sealed class DashboardCommand : Command
                 var key = RunLive(cancellationToken);
                 Console.CursorVisible = true;
                 if (key == Key.Quit) break;
-                HandleAction(key);
+                if (HandleAction(key)) break;
                 Console.CursorVisible = false;
             }
         }
@@ -177,6 +206,7 @@ public sealed class DashboardCommand : Command
 
     private Key OnKey(ConsoleKeyInfo info)
     {
+        if (info.KeyChar == 'Q') return Key.QuitHard; // majuscule : quitter pour de bon (avec confirmation)
         IReadOnlyList<SessionView> sessions;
         int index;
         lock (_lock)
@@ -210,11 +240,11 @@ public sealed class DashboardCommand : Command
                 lock (_lock) _selectedId = sessions[(index + 1) % sessions.Count].Id;
                 return Key.None;
             case ConsoleKey.Enter: return Key.Go;
-            case ConsoleKey.Escape: return Key.Quit;
+            case ConsoleKey.Escape: return _inner ? Key.Detach : Key.Quit;
         }
         return char.ToLowerInvariant(info.KeyChar) switch
         {
-            'q' => Key.Quit,
+            'q' => _inner ? Key.Detach : Key.Quit, // dans la fenêtre 0 : détacher le client, tout continue de tourner
             'n' => Key.New,
             'v' => Key.Detail,
             'c' => Key.Compact,
@@ -234,7 +264,7 @@ public sealed class DashboardCommand : Command
         lock (_lock)
         {
             view = new DashboardView(_sessions, _usageReport, _selectedId, _refreshError, _catalog.Warning, _showAll, _density,
-                _returnShortcut, _time.GetUtcNow());
+                _returnShortcut, _time.GetUtcNow(), _inner);
         }
         return _renderer2.Render(view, Console.WindowWidth, Console.WindowHeight);
     }
@@ -246,15 +276,24 @@ public sealed class DashboardCommand : Command
         lock (_lock) return _sessions.FirstOrDefault(s => s.Id == _selectedId);
     }
 
-    private void HandleAction(Key key)
+    /// <summary>Exécute l'action ; renvoie vrai si le tableau de bord doit se terminer.</summary>
+    private bool HandleAction(Key key)
     {
         try
         {
+            if (key == Key.Detach)
+            {
+                _actions.Detach();
+                return false;
+            }
+            if (key == Key.QuitHard)
+                return AnsiConsole.Confirm("Quitter le tableau de bord ? (les sessions continuent de tourner ; « sem » le rouvre)", defaultValue: false);
+
             var session = Selected();
             if (key != Key.New && session is null)
             {
                 Pause("[yellow]Aucune session sélectionnée.[/]");
-                return;
+                return false;
             }
 
             switch (key)
@@ -313,6 +352,7 @@ public sealed class DashboardCommand : Command
         {
             Pause($"[red]✗ {Fmt.Safe(ex.Message)}[/]");
         }
+        return false;
     }
 
     private void Prompt(SessionView session, string label, Action<string> send)

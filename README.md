@@ -28,7 +28,7 @@ Gestionnaire de sessions Claude Code : console (`sem`) + PWA, alimentés par un 
 
 ## Console
 
-Outil .NET 10 (`sem`) qui pilote les sessions Claude Code dans une session tmux dédiée (`sem`, une fenêtre par session). Prérequis : `tmux` (Homebrew) et `claude` dans le PATH.
+Outil .NET 10 (`sem`) qui pilote les sessions Claude Code dans une session tmux dédiée (`sem`) : le tableau de bord est la fenêtre 0, puis une fenêtre par session. Prérequis : `tmux` (Homebrew) et `claude` dans le PATH.
 
 Installation :
 
@@ -37,18 +37,32 @@ dotnet pack src/Semaphore.Cli -c Release -o ./nupkg
 dotnet tool install -g Semaphore.Tool --add-source ./nupkg   # mise à jour : dotnet tool update -g ...
 ```
 
+## Utilisation
+
+`sem` ouvre le poste de pilotage : il crée au besoin la session tmux `sem` et son tableau de bord en fenêtre 0 (jamais plus d'un), puis s'y rattache. Les sessions Claude sont les fenêtres suivantes.
+
+| Raccourci | Effet |
+|---|---|
+| `Ctrl+b 0` | retour au tableau de bord (rappelé dans la barre d'état de tmux) |
+| `Ctrl+b n` / `Ctrl+b p` | session suivante / précédente |
+| `Ctrl+b w` | liste des fenêtres (sessions) |
+| `Ctrl+b d` | quitter tmux sans rien arrêter ; `sem` s'y rattache de nouveau |
+| `q` (tableau de bord) | détache le client, tout continue de tourner ; `Q` quitte le tableau de bord (avec confirmation) |
+
+Une fenêtre déjà en position 0 est déplacée, jamais fermée ; les nouvelles sessions ne prennent jamais l'index 0.
+
 Commandes (`<s>` = id court, préfixe de sessionId, nom de fenêtre ou partie du nom) :
 
 | Commande | Rôle |
 |---|---|
-| `sem` | tableau de bord interactif : ↑↓ choisir, ⏎ basculer, n nouvelle, v détail, c /compact, x /clear, a agents, s envoyer, f fermer, h sessions vides, d densité (aérée/compacte, mémorisée), q quitter |
+| `sem` | ouvre le poste de pilotage (tableau de bord en fenêtre 0 de la session tmux `sem`) ; touches du tableau de bord : ↑↓ choisir, ⏎ basculer, n nouvelle, v détail, c /compact, x /clear, a agents, s envoyer, f fermer, h sessions vides, d densité (aérée/compacte, mémorisée), q détacher, Q quitter |
 | `sem ls [--json] [--all]` | liste des sessions (état, contexte, tokens, agents, dernière question) ; `--all` affiche aussi les sessions vides ; le JSON expose `needs`, `detail`, `result` |
 | `sem show <s>` | questions, contexte, tokens par tour, agents |
 | `sem agents <s> [--full]` | sous-agents : type, consigne, outils, tokens, durée, rapport |
 | `sem usage` | tokens sur 5 h / aujourd'hui / 7 jours par modèle (valeurs absolues, pas d'API de quota) |
 | `sem new <projet\|chemin> [-n] [-m] [--model] [--effort] [--agent] [--permission-mode] [--worktree] [--from <s>] [--bg]` | nouvelle session dans une fenêtre tmux |
 | `sem close <s> [--yes]` | ferme une session après confirmation : bg = `claude stop` (conversation conservée) puis fermeture des fenêtres d'attache ; dans tmux = `/exit` puis suppression de la fenêtre morte ; hors tmux = refus (jamais de signal) |
-| `sem go <s>` | bascule (`switch-client` dans tmux, sinon `attach`) ; rouvre une session hors tmux (`claude attach` / `claude --resume`) |
+| `sem go <s>` | sélectionne la fenêtre de la session (`select-window`/`switch-client` dans tmux, sinon `attach`) ; rouvre une session hors tmux (`claude attach` / `claude --resume`) |
 | `sem send <s> "texte"`, `sem compact <s> [instructions]`, `sem clear <s> [--yes]` | écrit dans la session via `tmux send-keys` (session dans tmux uniquement ; refusé si le panneau a changé ; `--yes` pour confirmer quand la session attend une réponse) |
 
 Variables : `SEM_TMUX_SESSION` (défaut `sem`), `SEM_PROJECTS` (défaut `~/Projects`), `SEM_CONTEXT_MAX` / `SEM_CONTEXT_MAX_1M` (tailles de contexte, 200 000 / 1 000 000). L'index d'usage est mis en cache dans `~/.cache/semaphore/`.

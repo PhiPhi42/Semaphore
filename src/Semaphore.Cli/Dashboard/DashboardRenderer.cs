@@ -17,7 +17,8 @@ public sealed record DashboardView(
     bool ShowAll,
     DensityMode Density,
     string ReturnShortcut,
-    DateTimeOffset Now);
+    DateTimeOffset Now,
+    bool Inner = false);
 
 /// <summary>
 /// Rendu du tableau de bord, en deux densités : aérée (sections, bordures, marges, ligne sélectionnée surlignée) quand la taille du
@@ -53,7 +54,7 @@ public sealed class DashboardRenderer
     {
         if (width < SessionTable.RoomyMinWidth || v.Density == DensityMode.Compact) return false;
         if (v.Density == DensityMode.Roomy) return true;
-        return RoomyLines(sessions, HasNeeds(selected), statusLines, FooterKeyLines(width, v.ReturnShortcut).Count) <= height - 1;
+        return RoomyLines(sessions, HasNeeds(selected), statusLines, FooterKeyLines(width, v.ReturnShortcut, v.Inner).Count) <= height - 1;
     }
 
     private static bool HasNeeds(SessionView? s) => s is { State: SessionState.WaitingInput, Needs: not null };
@@ -78,7 +79,7 @@ public sealed class DashboardRenderer
 
     private IRenderable RenderRoomy(DashboardView v, IReadOnlyList<SessionView> sessions, SessionView? selected, List<IRenderable> status, int width, int height)
     {
-        var keys = FooterKeyLines(width, v.ReturnShortcut);
+        var keys = FooterKeyLines(width, v.ReturnShortcut, v.Inner);
         var needsPanel = HasNeeds(selected);
         var limit = height - 1; // une ligne de marge : jamais de défilement du terminal
         var index = sessions.ToList().FindIndex(s => s.Id == v.SelectedId);
@@ -186,10 +187,10 @@ public sealed class DashboardRenderer
 
         if (width >= CompactSingleLineFooterWidth)
         {
-            yield return Line($"↑↓ choisir  ⏎ basculer ({back})  n nouvelle  v détail  c /compact  x /clear  a agents  s envoyer  f fermer  {hide}  d densité  q quitter");
+            yield return Line($"↑↓ choisir  ⏎ basculer ({back})  n nouvelle  v détail  c /compact  x /clear  a agents  s envoyer  f fermer  {hide}  d densité  {Quit(v.Inner)}");
             yield break;
         }
-        yield return Line($"↑↓ choisir  ⏎ basculer ({back})  v détail  q quitter");
+        yield return Line($"↑↓ choisir  ⏎ basculer ({back})  v détail  {Quit(v.Inner)}");
         yield return Line("n nouvelle  s envoyer  c /compact  x /clear  f fermer  a agents");
         yield return Line($"{hide}  d densité");
     }
@@ -210,7 +211,10 @@ public sealed class DashboardRenderer
     }
 
     /// <summary>Touches groupées par thème (aéré) : la touche en couleur, le libellé atténué ; deux lignes si besoin.</summary>
-    public static List<string> FooterKeyLines(int width, string returnShortcut)
+    // Dans la fenêtre 0 : q détache le client (tout continue de tourner), Q quitte le tableau de bord.
+    private static string Quit(bool inner) => inner ? "q détacher  Q quitter" : "q quitter";
+
+    public static List<string> FooterKeyLines(int width, string returnShortcut, bool inner = true)
     {
         static string K(string key) => $"[cyan]{Markup.Escape(key)}[/]";
         var groups = new List<(string Markup, int Plain)>
@@ -218,7 +222,8 @@ public sealed class DashboardRenderer
             ($"[grey]Naviguer[/] {K("↑↓")} {K("⏎")} {K("v")} {K("a")}", "Naviguer ↑↓ ⏎ v a".Length),
             ($"[grey]Agir[/] {K("n")} {K("s")} {K("c")} {K("x")} {K("f")}", "Agir n s c x f".Length),
             ($"[grey]Afficher[/] {K("h")} {K("d")}", "Afficher h d".Length),
-            ($"{K("q")} [grey]quitter[/]", "q quitter".Length)
+            (inner ? $"{K("q")} [grey]détacher[/]  {K("Q")} [grey]quitter[/]" : $"{K("q")} [grey]quitter[/]",
+                inner ? "q détacher  Q quitter".Length : "q quitter".Length)
         };
         const string sep = "   [grey]│[/]   ";
         const int sepLen = 7;
@@ -238,7 +243,7 @@ public sealed class DashboardRenderer
             currentLen += (currentLen > 0 ? sepLen : 0) + plain;
         }
         lines.Add(current);
-        lines.Add($"[grey]⏎ basculer · retour : [/][cyan]{Markup.Escape(returnShortcut)}[/]");
+        lines.Add($"[grey]⏎ basculer · retour : [/][cyan]{Markup.Escape(returnShortcut)}[/] [grey](tableau de bord)[/]");
         return lines;
     }
 }

@@ -98,21 +98,21 @@ public class WindowRenameTests : IDisposable
 
         Actions().GoToWindow("sem:1");
 
-        Assert.Equal(["rename:sem:1=Game", "status:Ctrl+b d → retour à sem", "go:sem:1"], _tmux.Operations);
+        Assert.Equal(["rename:sem:1=Game", "status:Ctrl+b 0 → tableau de bord", "go:sem:1"], _tmux.Operations);
     }
 
     [Theory]
-    [InlineData(false, null, "Ctrl+b d → retour à sem")]
-    [InlineData(true, "sem", "Ctrl+b l → retour à sem")]
-    [InlineData(true, "autre", "Ctrl+b L → retour à sem")]
-    public void Le_raccourci_de_retour_depend_du_contexte(bool inside, string? current, string expected)
+    [InlineData(false, null)]
+    [InlineData(true, "sem")]
+    [InlineData(true, "autre")]
+    public void Le_raccourci_de_retour_est_toujours_Ctrl_b_0(bool inside, string? current)
     {
         _tmux.InsideTmux = inside;
         _tmux.CurrentSessionName = current;
 
         Actions().GoToWindow("sem:2");
 
-        Assert.Equal([("sem", expected)], _tmux.StatusConfigs);
+        Assert.Equal([("sem", "Ctrl+b 0 → tableau de bord")], _tmux.StatusConfigs);
     }
 
     [Fact]
