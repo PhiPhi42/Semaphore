@@ -74,16 +74,16 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         _time = time;
     }
 
-    /// <summary>Message affiché par <c>sem</c> sans argument sous Windows, en attendant l'hôte de sessions (lots W2 et W3).</summary>
-    public const string WindowsMessage =
-        "Le tableau de bord n'est pas encore disponible sous Windows (hôte de sessions : lots W2 et W3). " +
-        "Les commandes de lecture fonctionnent : sem ls, sem show, sem usage, sem agents, sem statusline.";
+    /// <summary>Message affiché par <c>sem</c> sans argument quand aucun hébergement de sessions n'est disponible (Windows avec le backend tmux).</summary>
+    public const string UnavailableMessage =
+        "Le tableau de bord demande un hébergement de sessions : tmux n'existe pas sous Windows, choisis l'hôte natif avec « sem backend native ». " +
+        "Les commandes de lecture fonctionnent sans lui : sem ls, sem show, sem usage, sem agents, sem statusline.";
 
     public override int Execute(CommandContext context, DashboardSettings settings, CancellationToken cancellationToken)
     {
-        if (OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows() && !_actions.BackendAvailable)
         {
-            AnsiConsole.MarkupLine($"[yellow]{Markup.Escape(WindowsMessage)}[/]");
+            AnsiConsole.MarkupLine($"[yellow]{Markup.Escape(UnavailableMessage)}[/]");
             return 1;
         }
 
@@ -109,7 +109,16 @@ public sealed class DashboardCommand : Command<DashboardSettings>
             }
         }
 
-        _inner = settings.Inner;
+        return RunLocal(settings.Inner, cancellationToken);
+    }
+
+    /// <summary>
+    /// Exécute le tableau de bord interactif dans le terminal courant (fenêtre 0 de tmux avec <paramref name="inner"/>, sinon directement :
+    /// backend natif, ou tmux indisponible). Avec le backend natif, une session s'ouvre dans ce même processus et le tableau de bord reprend au retour.
+    /// </summary>
+    public int RunLocal(bool inner, CancellationToken cancellationToken)
+    {
+        _inner = inner;
         Console.CancelKeyPress += (_, _) => { Console.Out.Write(MouseDecoder.Disable); Console.CursorVisible = true; };
         _density = _prefs.Load().Density;
         _actions.RefreshTmuxChrome(); // noms de fenêtres + barre d'état dès le lancement
@@ -277,7 +286,7 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         {
             // Force l'autre densité que celle affichée, et la mémorise.
             lock (_lock) _density = _renderer2.LastRoomy ? DensityMode.Compact : DensityMode.Roomy;
-            _prefs.Save(new UserPreferences(_density));
+            _prefs.Update(p => p with { Density = _density });
             return Key.None;
         }
         if (char.ToLowerInvariant(info.KeyChar) == 'h' && info.Key != ConsoleKey.Enter)
@@ -367,10 +376,9 @@ public sealed class DashboardCommand : Command<DashboardSettings>
             {
                 case Key.Go:
                     _actions.Go(session!);
-                    break;
+                    return AfterAttach();
                 case Key.New:
-                    NewSession();
-                    break;
+                    return NewSession();
                 case Key.Detail:
                     AnsiConsole.Clear();
                     AnsiConsole.Write(_renderer.Show(session!, all: false));
@@ -431,7 +439,17 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         Thread.Sleep(600);
     }
 
-    private void NewSession()
+    /// <summary>Après un <c>Go</c> : issue d'une attache native (rien sous tmux). Vrai si sem doit se terminer (Ctrl+b d).</summary>
+    private bool AfterAttach()
+    {
+        if (_actions.TakeAttachResult() is not { } result) return false;
+        if (result.QuitRequested) return true;
+        if (result.Message is { } message) Pause($"[yellow]{Fmt.Safe(message)}[/]");
+        return false;
+    }
+
+    /// <summary>Crée une session ; vrai si l'attache qui suit demande de quitter sem.</summary>
+    private bool NewSession()
     {
         const string cancel = "(annuler)";
         const string other = "(autre chemin…)";
@@ -445,7 +463,7 @@ public sealed class DashboardCommand : Command<DashboardSettings>
             : [];
         var project = AnsiConsole.Prompt(new SelectionPrompt<string>()
             .Title("Projet").PageSize(12).EnableSearch().AddChoices([cancel, other, .. projects!]));
-        if (project == cancel) return;
+        if (project == cancel) return false;
         if (project == other) project = AnsiConsole.Ask<string>("Chemin du dossier :");
 
         var dir = _actions.ResolveProjectDirectory(project);
@@ -469,8 +487,13 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         var target = launched.Target;
         if (launched.Warning != null) AnsiConsole.MarkupLine($"[yellow]⚠ {Markup.Escape(launched.Warning)}[/]");
         AnsiConsole.MarkupLine($"[green]✓[/] Session lancée dans [blue]{Markup.Escape(target)}[/].");
-        if (go) _actions.GoToWindow(target);
-        else Thread.Sleep(800);
+        if (go)
+        {
+            _actions.GoToWindow(target);
+            return AfterAttach();
+        }
+        Thread.Sleep(800);
+        return false;
 
         string? Choose(string title, IEnumerable<string> choices, string defaultLabel)
         {

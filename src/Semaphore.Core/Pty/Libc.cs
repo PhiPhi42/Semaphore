@@ -98,6 +98,56 @@ internal static class Libc
         }
     }
 
+    internal static nuint Tiocgwinsz => OperatingSystem.IsMacOS() ? 0x40087468u : 0x5413u;
+
+    /// <summary>Taille du terminal ouvert sur <paramref name="fd"/> ; null si ce n'est pas un terminal.</summary>
+    internal static (int Cols, int Rows)? GetWindowSize(int fd)
+    {
+        var ws = Marshal.AllocHGlobal(8);
+        try
+        {
+            var result = OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+                ? ioctl_stack(fd, Tiocgwinsz, 0, 0, 0, 0, 0, 0, ws)
+                : ioctl_regs(fd, Tiocgwinsz, ws);
+            if (result != 0) return null;
+            int rows = (ushort)Marshal.ReadInt16(ws, 0), cols = (ushort)Marshal.ReadInt16(ws, 2);
+            return cols > 0 && rows > 0 ? (cols, rows) : null;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(ws);
+        }
+    }
+
+    // --- terminal de l'utilisateur (mode brut) : la structure termios diffère entre macOS et Linux, on la traite comme un bloc opaque
+    // (assez grand pour les deux) que tcgetattr remplit, cfmakeraw modifie et tcsetattr restitue.
+    internal const int TermiosBufferSize = 256;
+    internal const int Tcsanow = 0;
+    internal const short PollIn = 1;
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct PollFd
+    {
+        public int Fd;
+        public short Events;
+        public short Revents;
+    }
+
+    [DllImport("libc", SetLastError = true)]
+    internal static extern int tcgetattr(int fd, IntPtr termios);
+
+    [DllImport("libc", SetLastError = true)]
+    internal static extern int tcsetattr(int fd, int action, IntPtr termios);
+
+    [DllImport("libc")]
+    internal static extern void cfmakeraw(IntPtr termios);
+
+    [DllImport("libc", SetLastError = true)]
+    internal static extern int poll(ref PollFd fds, nuint count, int timeoutMs);
+
+    [DllImport("libc", SetLastError = true)]
+    internal static extern nint read(int fd, byte[] buffer, nuint count);
+
     // --- posix_spawn : les types opaques (attributs, actions sur fichiers) sont alloués avec une marge (glibc : 336 et 80 octets).
     internal const int OpaqueSize = 1024;
 

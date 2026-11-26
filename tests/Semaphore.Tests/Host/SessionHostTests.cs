@@ -332,13 +332,12 @@ public class SessionHostTests
     }
 
     [Fact]
-    public void Go_et_Detach_ne_sont_pas_encore_disponibles()
+    public void Le_chrome_tmux_est_sans_objet_pour_l_hote_natif()
     {
         using var harness = new HostHarness();
 
-        Assert.Contains("W3", Assert.Throws<SemException>(() => harness.Backend.Go("sem:1")).Message);
-        Assert.Contains("W3", Assert.Throws<SemException>(() => harness.Backend.Detach()).Message);
         harness.Backend.ConfigureChrome("sem", "Ctrl+b 0"); // sans objet, sans erreur
+        Assert.Empty(harness.Backend.List());
     }
 
     [Fact]

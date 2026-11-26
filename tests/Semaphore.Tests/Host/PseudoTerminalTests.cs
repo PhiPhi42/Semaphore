@@ -1,6 +1,7 @@
 using System.Text;
 using Semaphore.Core;
 using Semaphore.Core.Pty;
+using Semaphore.Tests.Support;
 
 namespace Semaphore.Tests.Host;
 
@@ -60,6 +61,25 @@ public class PseudoTerminalTests
             Thread.Sleep(100);
             return output.Text.Contains("SIZE 80x24", StringComparison.Ordinal);
         }, "SIZE 80x24");
+    }
+
+    // Le pty est le terminal de contrôle de l'enfant : le noyau lui envoie SIGWINCH au redimensionnement (sous macOS, un simple open ne suffit pas).
+    [UnixFact]
+    public void L_enfant_recoit_SIGWINCH_car_le_pty_est_son_terminal_de_controle()
+    {
+        var dir = TestChild.NewTempDir();
+        using var pty = Start(dir, cols: 100, rows: 30);
+        var output = TextCollector.FromStream(pty.Output);
+        output.WaitFor("READY");
+
+        pty.Resize(90, 25);
+
+        TextCollector.Eventually(() =>
+        {
+            Type(pty, "winch");
+            Thread.Sleep(100);
+            return System.Text.RegularExpressions.Regex.IsMatch(output.Text, "WINCH [1-9]");
+        }, "au moins un SIGWINCH reçu par l'enfant");
     }
 
     [Fact]

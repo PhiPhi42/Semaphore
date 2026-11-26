@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Semaphore.Cli.Dashboard;
 using Semaphore.Core;
 using Semaphore.Core.Sessions;
 using Spectre.Console;
@@ -52,12 +53,14 @@ public sealed class NewCommand : Command<NewSettings>
     private readonly SessionCatalog _catalog;
     private readonly SessionActions _actions;
     private readonly SessionLauncher _launcher;
+    private readonly DashboardCommand _dashboard;
 
-    public NewCommand(SessionCatalog catalog, SessionActions actions, SessionLauncher launcher)
+    public NewCommand(SessionCatalog catalog, SessionActions actions, SessionLauncher launcher, DashboardCommand dashboard)
     {
         _catalog = catalog;
         _actions = actions;
         _launcher = launcher;
+        _dashboard = dashboard;
     }
 
     public override int Execute(CommandContext context, NewSettings s, CancellationToken cancellationToken)
@@ -74,8 +77,9 @@ public sealed class NewCommand : Command<NewSettings>
         if (launched.Warning != null) AnsiConsole.MarkupLine($"[yellow]⚠ {Markup.Escape(launched.Warning)}[/]");
         if (trust != null) AnsiConsole.MarkupLine($"[yellow]⚠ {Markup.Escape(trust)}[/]");
         AnsiConsole.MarkupLine($"[green]✓[/] Session lancée dans la fenêtre tmux [blue]{Markup.Escape(target)}[/].");
-        if (!s.Background) _actions.GoToWindow(target);
-        return 0;
+        if (s.Background) return 0;
+        _actions.GoToWindow(target);
+        return AttachFlow.Continue(_actions, _dashboard, cancellationToken);
     }
 }
 
@@ -84,10 +88,13 @@ public sealed class GoCommand : Command<SessionArgSettings>
     private readonly SessionCatalog _catalog;
     private readonly SessionActions _actions;
 
-    public GoCommand(SessionCatalog catalog, SessionActions actions)
+    private readonly DashboardCommand _dashboard;
+
+    public GoCommand(SessionCatalog catalog, SessionActions actions, DashboardCommand dashboard)
     {
         _catalog = catalog;
         _actions = actions;
+        _dashboard = dashboard;
     }
 
     public override int Execute(CommandContext context, SessionArgSettings settings, CancellationToken cancellationToken)
@@ -95,7 +102,7 @@ public sealed class GoCommand : Command<SessionArgSettings>
         var session = _catalog.Find(settings.Session);
         AnsiConsole.MarkupLine($"[grey]Pour revenir : [/][cyan]{Markup.Escape(_actions.ReturnShortcut())}[/] [grey](tableau de bord)[/]");
         _actions.Go(session);
-        return 0;
+        return AttachFlow.Continue(_actions, _dashboard, cancellationToken);
     }
 }
 

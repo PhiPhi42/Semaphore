@@ -2,24 +2,38 @@ using Semaphore.Core.Host;
 
 namespace Semaphore.Core.Terminal;
 
+/// <summary>Backend dont <see cref="ISessionBackend.Go"/> est interactif : il s'attache dans le terminal courant et en garde l'issue.</summary>
+public interface IAttachingBackend
+{
+    /// <summary>Issue de la dernière attache (une seule lecture), ou null s'il n'y en a pas eu.</summary>
+    AttachResult? TakeLastAttach();
+}
+
 /// <summary>
 /// Backend natif : client de l'hôte de sessions (<c>sem host</c>), identique sous Windows, macOS et Linux. Les sessions y vivent dans
 /// des pseudo-terminaux ; une session terminée reste listée (<see cref="HostedSession.Exited"/>) jusqu'à sa fermeture.
-/// L'attache interactive (<see cref="Go"/>, <see cref="Detach"/>) arrive avec le lot W3.
+/// <see cref="Go"/> attache le terminal courant à la session (<see cref="AttachClient"/>) et ne rend la main qu'à la fin de l'attache ;
+/// l'issue (détachement, retour au tableau de bord, session terminée…) se lit par <see cref="TakeLastAttach"/>.
 /// </summary>
-public sealed class NativeSessionBackend : ISessionBackend
+public sealed class NativeSessionBackend : ISessionBackend, IAttachingBackend
 {
-    private const string NotYet = "L'attache aux sessions natives sera disponible au lot W3.";
-
     private readonly HostClient _client;
+    private readonly IAttachTerminal? _terminal;
+    private AttachResult? _lastAttach;
 
-    public NativeSessionBackend(HostClient client) => _client = client;
+    /// <param name="terminal">Terminal de l'utilisateur pour l'attache ; sans lui, <see cref="Go"/> échoue (usage sans terminal : tests).</param>
+    public NativeSessionBackend(HostClient client, IAttachTerminal? terminal = null)
+    {
+        _client = client;
+        _terminal = terminal;
+    }
 
     /// <summary>Backend de l'utilisateur courant ; <paramref name="hostCommand"/> (<c>sem host</c>, chemin complet en premier) permet de démarrer l'hôte à la demande.</summary>
-    public static NativeSessionBackend ForUser(IReadOnlyList<string>? hostCommand, HostPaths? paths = null)
+    public static NativeSessionBackend ForUser(IReadOnlyList<string>? hostCommand, HostPaths? paths = null, IAttachTerminal? terminal = null)
     {
         paths ??= HostPaths.For();
-        return new NativeSessionBackend(new HostClient(paths.SocketPath, hostCommand is { Count: > 0 } ? () => HostLauncher.Start(hostCommand, paths) : null));
+        return new NativeSessionBackend(
+            new HostClient(paths.SocketPath, hostCommand is { Count: > 0 } ? () => HostLauncher.Start(hostCommand, paths) : null), terminal);
     }
 
     public string Name => "natif";
@@ -78,9 +92,21 @@ public sealed class NativeSessionBackend : ISessionBackend
 
     public void Close(string target) => _client.Call(new HostRequest { Op = HostOps.Close, Target = target });
 
-    public void Go(string target) => throw new SemException(NotYet);
+    public void Go(string target)
+    {
+        var terminal = _terminal ?? throw new SemException("L'attache à une session demande un terminal interactif.");
+        _lastAttach = new AttachClient(terminal, () => _client.Open(autoStart: false), List).Run(target);
+    }
 
-    public void Detach() => throw new SemException(NotYet);
+    /// <summary>Quitter sem : les sessions continuent dans l'hôte. Sans attache en cours, simple demande de sortie.</summary>
+    public void Detach() => _lastAttach = new AttachResult(AttachExit.Detached, "");
+
+    public AttachResult? TakeLastAttach()
+    {
+        var result = _lastAttach;
+        _lastAttach = null;
+        return result;
+    }
 
     /// <summary>Sans objet : l'hôte n'a pas de barre d'état (le tableau de bord, au lot W3, affiche son propre rappel).</summary>
     public void ConfigureChrome(string group, string returnHint)

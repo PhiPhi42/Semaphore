@@ -3,11 +3,23 @@ using System.Text.Json;
 
 namespace Semaphore.Core.Host;
 
+/// <summary>Ce que le client d'attache utilise d'un canal vers l'hôte (remplaçable par un faux dans les tests).</summary>
+public interface IHostChannel : IDisposable
+{
+    void Send(HostRequest request);
+
+    /// <summary>Envoie des octets bruts à la session attachée.</summary>
+    void SendInput(ReadOnlySpan<byte> data);
+
+    /// <summary>Trame suivante ; null si la connexion est fermée. Se débloque quand le canal est libéré.</summary>
+    Frame? ReadFrame();
+}
+
 /// <summary>
 /// Canal ouvert vers l'hôte : requêtes JSON en série et, après <c>attach</c>, trames d'entrée/sortie. Un canal sert à l'attache
 /// d'une session (une seule par session : la nouvelle remplace l'ancienne) ; les requêtes ordinaires en ouvrent un éphémère.
 /// </summary>
-public sealed class HostChannel : IDisposable
+public sealed class HostChannel : IHostChannel
 {
     private readonly Socket _socket;
     private readonly NetworkStream _stream;

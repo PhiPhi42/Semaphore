@@ -3,7 +3,8 @@ using Microsoft.Win32.SafeHandles;
 
 // Faux programme console des tests de l'hôte de sessions. Il lit des lignes sur son entrée (un terminal) et répond :
 //   size        -> « SIZE <colonnes>x<lignes> » (taille du terminal perçue par l'enfant)
-//   tty         -> « TTY <entrée est un terminal> <sortie est un terminal> »
+//   winch       -> « WINCH <n> » (Unix : SIGWINCH reçus)
+//   tty         ->« TTY <entrée est un terminal> <sortie est un terminal> »
 //   env <NOM>   -> « ENV <NOM>=<valeur> »
 //   cwd         -> « CWD <dossier de travail> »
 //   exit <N>    -> se termine avec le code N
@@ -16,6 +17,12 @@ void Say(string text)
     stdout.Write(Encoding.UTF8.GetBytes(text + "\n"));
     stdout.Flush();
 }
+
+// Unix : nombre de SIGWINCH reçus (l'enfant n'en reçoit que si le pty est son terminal de contrôle).
+var winches = 0;
+using var winchRegistration = OperatingSystem.IsWindows()
+    ? null
+    : System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGWINCH, _ => Interlocked.Increment(ref winches));
 
 // Sous Unix, descripteur 0 lu tel quel (le terminal reste en mode ligne, avec écho) ; sous Windows, flux standard de la console.
 Stream stdin = OperatingSystem.IsWindows()
@@ -60,6 +67,9 @@ void Handle(string text)
     {
         case "size":
             Say(TerminalSize());
+            break;
+        case "winch":
+            Say($"WINCH {Volatile.Read(ref winches)}");
             break;
         case "tty":
             Say($"TTY {!Console.IsInputRedirected} {!Console.IsOutputRedirected}");

@@ -168,7 +168,7 @@ public class UnavailableSessionBackendTests : IDisposable
         ];
 
         foreach (var action in actions)
-            Assert.Equal("Les sessions hébergées ne sont pas encore disponibles sous Windows (lot W2).", Assert.Throws<SemException>(action).Message);
+            Assert.Equal(UnavailableSessionBackend.DefaultReason, Assert.Throws<SemException>(action).Message);
     }
 
     [Fact]

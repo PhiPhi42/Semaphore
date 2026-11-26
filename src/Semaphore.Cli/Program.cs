@@ -5,6 +5,7 @@ using Semaphore.Cli.Dashboard;
 using Semaphore.Cli.Infrastructure;
 using Semaphore.Cli.Rendering;
 using Semaphore.Core;
+using Semaphore.Core.Host;
 using Semaphore.Core.Processes;
 using Semaphore.Core.Sessions;
 using Semaphore.Core.Terminal;
@@ -24,17 +25,26 @@ services.AddSingleton(SemOptions.FromEnvironment());
 services.AddSingleton(ClaudePaths.Default());
 services.AddSingleton(TimeProvider.System);
 services.AddSingleton<IProcessRunner, ProcessRunner>();
-// Hébergement des sessions et lecture des processus selon la plateforme. Sous Windows, aucun hôte de sessions pour l'instant
-// (lot W2) : les commandes de lecture fonctionnent, les actions échouent avec un message clair.
-if (OperatingSystem.IsWindows())
+// Hébergement des sessions : tmux ou hôte natif (SEM_BACKEND, sinon préférence « sem backend », sinon Windows → natif, ailleurs → tmux).
+var preferences = new PreferencesStore(ClaudePaths.DefaultCacheDir());
+var backend = BackendSelection.Resolve(Environment.GetEnvironmentVariable(BackendSelection.EnvironmentVariable), preferences.Load().Backend, OperatingSystem.IsWindows());
+services.AddSingleton(backend);
+services.AddSingleton(preferences);
+if (OperatingSystem.IsWindows()) services.AddSingleton<IProcessTable, WindowsProcessTable>();
+else services.AddSingleton<IProcessTable, PsProcessTable>();
+if (backend.Kind == BackendKind.Native)
 {
-    services.AddSingleton<IProcessTable, WindowsProcessTable>();
-    services.AddSingleton<ISessionBackend>(_ => new UnavailableSessionBackend());
+    // L'hôte natif est lancé à la demande (« sem host »), le tableau de bord tourne dans le terminal de l'utilisateur (pas de poste de pilotage).
+    services.AddSingleton<ISessionBackend>(_ =>
+        NativeSessionBackend.ForUser(HostCommandLine.Build(HostPaths.For()), terminal: new ConsoleAttachTerminal()));
+}
+else if (OperatingSystem.IsWindows())
+{
+    services.AddSingleton<ISessionBackend>(_ => new UnavailableSessionBackend(UnavailableSessionBackend.TmuxOnWindowsReason));
 }
 else
 {
     services.AddSingleton<ITmux, Tmux>();
-    services.AddSingleton<IProcessTable, PsProcessTable>();
     services.AddSingleton<ISessionBackend>(sp => new TmuxSessionBackend(sp.GetRequiredService<ITmux>()));
 }
 services.AddSingleton<SessionFileReader>();
@@ -48,11 +58,11 @@ services.AddSingleton<TrustChecker>();
 services.AddSingleton<SessionLauncher>();
 services.AddSingleton(new WindowLock(ClaudePaths.DefaultCacheDir()));
 services.AddSingleton(new RateLimitStore(ClaudePaths.DefaultCacheDir()));
-services.AddSingleton(sp => new ControlPost(sp.GetRequiredService<ISessionBackend>(), sp.GetRequiredService<SemOptions>(), DashboardCommandLine.Build()));
+services.AddSingleton(sp => new ControlPost(sp.GetRequiredService<ISessionBackend>(), sp.GetRequiredService<SemOptions>(),
+    backend.Kind == BackendKind.Tmux ? DashboardCommandLine.Build() : null));
 services.AddSingleton<SessionActions>();
 services.AddSingleton(sp => new UsageIndex(sp.GetRequiredService<ClaudePaths>(), sp.GetRequiredService<TimeProvider>(), ClaudePaths.DefaultCacheDir()));
 services.AddSingleton<DetailRenderer>();
-services.AddSingleton(new PreferencesStore(ClaudePaths.DefaultCacheDir()));
 
 var app = new CommandApp<DashboardCommand>(new TypeRegistrar(services));
 app.Configure(config =>
@@ -62,6 +72,7 @@ app.Configure(config =>
     config.SetHelpProvider(new SemHelpProvider(config.Settings));
     config.AddCommand<DashboardCommand>("dashboard").IsHidden().WithDescription("Tableau de bord (usage interne : fenêtre 0 de tmux).");
     config.AddCommand<HostCommand>("host").IsHidden().WithDescription("Hôte de sessions natif (usage interne : démarré à la demande).");
+    config.AddCommand<BackendCommand>("backend").WithDescription("Affiche ou choisit l'hébergement des sessions (tmux ou native).");
     config.AddCommand<StatusLineCommand>("statusline").WithDescription("Ligne d'état de Claude Code : enregistre les limites du forfait (--install : bloc à ajouter à settings.json).");
     config.AddCommand<LsCommand>("ls").WithDescription("Liste les sessions Claude Code.");
     config.AddCommand<ShowCommand>("show").WithDescription("Détail d'une session : questions, contexte, tokens par tour, agents.");

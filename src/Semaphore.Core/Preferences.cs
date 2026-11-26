@@ -11,7 +11,9 @@ public enum DensityMode
 }
 
 /// <summary>Préférences de l'utilisateur, mémorisées dans <c>prefs.json</c> (dossier de cache de Sémaphore).</summary>
-public sealed record UserPreferences(DensityMode Density = DensityMode.Auto);
+/// <param name="Density">Densité du tableau de bord.</param>
+/// <param name="Backend">Hébergement des sessions choisi par <c>sem backend</c> ; null = défaut de la plateforme.</param>
+public sealed record UserPreferences(DensityMode Density = DensityMode.Auto, BackendKind? Backend = null);
 
 public sealed class PreferencesStore
 {
@@ -26,10 +28,9 @@ public sealed class PreferencesStore
         {
             if (_file is null || !File.Exists(_file)) return new UserPreferences();
             using var doc = JsonDocument.Parse(File.ReadAllBytes(_file));
-            if (doc.RootElement.ValueKind == JsonValueKind.Object
-                && doc.RootElement.TryGetProperty("density", out var d) && d.ValueKind == JsonValueKind.String
-                && Enum.TryParse<DensityMode>(d.GetString(), ignoreCase: true, out var mode))
-                return new UserPreferences(mode);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return new UserPreferences();
+            var density = Read<DensityMode>(doc.RootElement, "density") ?? DensityMode.Auto;
+            return new UserPreferences(density, Read<BackendKind>(doc.RootElement, "backend"));
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
@@ -38,13 +39,25 @@ public sealed class PreferencesStore
         return new UserPreferences();
     }
 
+    // Une valeur absente, mal typée ou inconnue est ignorée sans toucher aux autres préférences.
+    private static T? Read<T>(JsonElement root, string name) where T : struct, Enum =>
+        root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+        && Enum.TryParse<T>(value.GetString(), ignoreCase: true, out var parsed) && Enum.IsDefined(parsed)
+            ? parsed
+            : null;
+
+    /// <summary>Modifie une préférence en conservant les autres (relit le fichier avant d'écrire).</summary>
+    public void Update(Func<UserPreferences, UserPreferences> change) => Save(change(Load()));
+
     public void Save(UserPreferences preferences)
     {
         if (_file is null) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
-            File.WriteAllText(_file, JsonSerializer.Serialize(new { density = preferences.Density.ToString().ToLowerInvariant() }));
+            var values = new Dictionary<string, string> { ["density"] = preferences.Density.ToString().ToLowerInvariant() };
+            if (preferences.Backend is { } backend) values["backend"] = backend.ToString().ToLowerInvariant();
+            File.WriteAllText(_file, JsonSerializer.Serialize(values));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

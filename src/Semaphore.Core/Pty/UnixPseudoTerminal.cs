@@ -63,7 +63,12 @@ internal sealed class UnixPseudoTerminal : IPseudoTerminal
                     SpawnAction.Dup(0, 1),
                     SpawnAction.Dup(0, 2)
                 };
-                pid = UnixSpawn.Spawn(exe, info.Command, env, info.WorkingDirectory, actions);
+                // macOS : ouvrir l'esclave ne suffit pas à en faire le terminal de contrôle (constaté : ni sleep, ni zsh, ni dotnet ne l'obtiennent,
+                // alors que /bin/sh l'acquiert lui-même au démarrage). Sans terminal de contrôle, l'enfant ne reçoit pas SIGWINCH.
+                // Un « exec » par /bin/sh garde le même pid et conserve le terminal de contrôle (propriété de la session).
+                pid = OperatingSystem.IsMacOS()
+                    ? UnixSpawn.Spawn("/bin/sh", ["sh", "-c", "exec \"$@\"", "sh", exe, .. info.Command.Skip(1)], env, info.WorkingDirectory, actions)
+                    : UnixSpawn.Spawn(exe, info.Command, env, info.WorkingDirectory, actions);
             }
             finally
             {

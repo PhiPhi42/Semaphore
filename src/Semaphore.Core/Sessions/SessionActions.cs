@@ -242,8 +242,17 @@ public sealed class SessionActions
     /// <summary>Raccourci pour revenir au tableau de bord (fenêtre 0 de la session sem) depuis une session.</summary>
     public string ReturnShortcut() => ReturnHint.Shortcut;
 
-    /// <summary>Détache le client tmux courant (les sessions continuent de tourner).</summary>
+    /// <summary>Détache le client tmux courant (les sessions continuent de tourner) ; backend natif : demande de quitter sem.</summary>
     public void Detach() => _backend.Detach();
+
+    /// <summary>Vrai si le backend peut héberger des sessions sur cette machine.</summary>
+    public bool BackendAvailable => _backend.IsAvailable;
+
+    /// <summary>
+    /// Issue de la dernière attache (backend natif : Go s'attache dans le terminal courant et ne rend la main qu'à sa fin), lue une seule fois ;
+    /// null sous tmux ou s'il n'y a pas eu d'attache.
+    /// </summary>
+    public AttachResult? TakeAttachResult() => (_backend as IAttachingBackend)?.TakeLastAttach();
 
     /// <summary>
     /// Noms de fenêtres et barre d'état (raccourci de retour) de la session tmux de Sémaphore. Purement cosmétique :

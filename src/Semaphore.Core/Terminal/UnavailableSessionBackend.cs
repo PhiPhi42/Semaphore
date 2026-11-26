@@ -6,7 +6,9 @@ namespace Semaphore.Core.Terminal;
 /// </summary>
 public sealed class UnavailableSessionBackend : ISessionBackend
 {
-    public const string DefaultReason = "Les sessions hébergées ne sont pas encore disponibles sous Windows (lot W2).";
+    public const string DefaultReason = "Les sessions hébergées ne sont pas disponibles sur cette machine.";
+
+    public const string TmuxOnWindowsReason = "tmux n'existe pas sous Windows : choisis l'hôte natif avec « sem backend native ».";
 
     private readonly string _reason;
 
