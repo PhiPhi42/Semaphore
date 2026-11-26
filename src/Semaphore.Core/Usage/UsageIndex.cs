@@ -1,0 +1,215 @@
+using System.Text.Json;
+using Semaphore.Core.Transcripts;
+
+namespace Semaphore.Core.Usage;
+
+public sealed record UsageWindow(string Label, TokenCounts Total, IReadOnlyDictionary<string, TokenCounts> ByModel);
+
+public sealed record UsageReport(DateTimeOffset At, UsageWindow Last5Hours, UsageWindow Today, UsageWindow Last7Days);
+
+/// <summary>
+/// Usage global : somme des tokens de toutes les transcriptions (sessions et sous-agents) sur 5 h, le jour et 7 jours.
+/// Index incrémental (offset par fichier, seaux d'une minute) persisté sur disque pour rester rapide au démarrage.
+/// Les fichiers non modifiés depuis plus de 7 jours ne sont jamais ouverts.
+/// </summary>
+public sealed class UsageIndex
+{
+    private const int Version = 1;
+    private const int RecentIdsKept = 16;
+    private static readonly TimeSpan Horizon = TimeSpan.FromDays(7) + TimeSpan.FromHours(1);
+    private static readonly byte[] TypeAssistant = "\"type\":\"assistant\""u8.ToArray();
+    private static readonly byte[] UsageKey = "\"usage\":"u8.ToArray();
+
+    private readonly ClaudePaths _paths;
+    private readonly TimeProvider _time;
+    private readonly string? _cacheFile;
+    private readonly Dictionary<string, FileUsage> _files = new(StringComparer.Ordinal);
+    private bool _loaded;
+
+    public UsageIndex(ClaudePaths paths, TimeProvider time, string? cacheDir = null)
+    {
+        _paths = paths;
+        _time = time;
+        _cacheFile = cacheDir is null ? null : Path.Combine(cacheDir, "usage-index.json");
+    }
+
+    private sealed class FileUsage
+    {
+        public long Offset;
+        public long Size;
+        public long MtimeTicks;
+        public List<string> RecentIds = new();
+        public Dictionary<(long Minute, string Model), TokenCounts> Buckets = new();
+    }
+
+    public UsageReport Compute()
+    {
+        LoadOnce();
+        var now = _time.GetUtcNow();
+        var changed = Refresh(now);
+        if (changed) Save();
+
+        var localNow = _time.GetLocalNow();
+        var midnight = new DateTimeOffset(localNow.Date, localNow.Offset);
+        return new UsageReport(
+            localNow,
+            Sum("5 h", now - TimeSpan.FromHours(5), now),
+            Sum("Aujourd'hui", midnight, now),
+            Sum("7 jours", now - TimeSpan.FromDays(7), now));
+    }
+
+    private UsageWindow Sum(string label, DateTimeOffset from, DateTimeOffset to)
+    {
+        var fromMinute = from.ToUnixTimeSeconds() / 60;
+        var toMinute = to.ToUnixTimeSeconds() / 60;
+        var byModel = new Dictionary<string, TokenCounts>(StringComparer.Ordinal);
+        var total = TokenCounts.Zero;
+        foreach (var file in _files.Values)
+            foreach (var ((minute, model), tokens) in file.Buckets)
+            {
+                if (minute < fromMinute || minute > toMinute) continue;
+                byModel[model] = byModel.GetValueOrDefault(model) + tokens;
+                total += tokens;
+            }
+        return new UsageWindow(label, total, byModel.OrderByDescending(p => p.Value.Fresh).ToDictionary(p => p.Key, p => p.Value));
+    }
+
+    /// <summary>Met l'index à jour. Renvoie true si quelque chose a changé.</summary>
+    private bool Refresh(DateTimeOffset now)
+    {
+        var changed = false;
+        var cutoff = now - Horizon;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        if (Directory.Exists(_paths.ProjectsDir))
+        {
+            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+            foreach (var path in Directory.EnumerateFiles(_paths.ProjectsDir, "*.jsonl", options))
+            {
+                FileInfo info;
+                try { info = new FileInfo(path); } catch (IOException) { continue; }
+                if (!info.Exists || info.LastWriteTimeUtc < cutoff.UtcDateTime) continue;
+                seen.Add(path);
+
+                if (!_files.TryGetValue(path, out var usage)) _files[path] = usage = new FileUsage();
+                if (usage.Size == info.Length && usage.MtimeTicks == info.LastWriteTimeUtc.Ticks) continue;
+
+                if (info.Length < usage.Offset) // réécrit : on repart de zéro
+                {
+                    usage.Offset = 0;
+                    usage.Buckets.Clear();
+                    usage.RecentIds.Clear();
+                }
+                try
+                {
+                    usage.Offset = JsonlTail.Read(path, usage.Offset, line => ApplyLine(usage, line, cutoff));
+                }
+                catch (IOException)
+                {
+                    continue; // fichier verrouillé/supprimé entre-temps : on réessaiera
+                }
+                usage.Size = info.Length;
+                usage.MtimeTicks = info.LastWriteTimeUtc.Ticks;
+                changed = true;
+            }
+        }
+
+        foreach (var stale in _files.Keys.Where(k => !seen.Contains(k)).ToList())
+        {
+            _files.Remove(stale);
+            changed = true;
+        }
+        var minCutoffMinute = cutoff.ToUnixTimeSeconds() / 60;
+        foreach (var file in _files.Values)
+            foreach (var key in file.Buckets.Keys.Where(k => k.Minute < minCutoffMinute).ToList())
+            {
+                file.Buckets.Remove(key);
+                changed = true;
+            }
+        return changed;
+    }
+
+    private static void ApplyLine(FileUsage file, ReadOnlySpan<byte> line, DateTimeOffset cutoff)
+    {
+        if (line.IndexOf(TypeAssistant) < 0 || line.IndexOf(UsageKey) < 0) return;
+        try
+        {
+            using var doc = JsonDocument.Parse(line.ToArray());
+            var root = doc.RootElement;
+            if (TranscriptParser.GetString(root, "type") != "assistant") return;
+            if (!root.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object) return;
+            if (!message.TryGetProperty("usage", out var usageEl) || usageEl.ValueKind != JsonValueKind.Object) return;
+            if (TranscriptParser.ParseTimestamp(root) is not { } at || at < cutoff) return;
+
+            var id = TranscriptParser.GetString(message, "id");
+            if (id != null)
+            {
+                if (file.RecentIds.Contains(id)) return; // doublon (un bloc par ligne)
+                file.RecentIds.Add(id);
+                if (file.RecentIds.Count > RecentIdsKept) file.RecentIds.RemoveAt(0);
+            }
+
+            var tokens = TranscriptParser.ReadUsage(usageEl);
+            var model = TranscriptParser.GetString(message, "model");
+            if (tokens.IsZero || string.IsNullOrEmpty(model) || model.StartsWith('<')) return;
+
+            var key = (at.ToUnixTimeSeconds() / 60, model);
+            file.Buckets[key] = file.Buckets.GetValueOrDefault(key) + tokens;
+        }
+        catch (JsonException)
+        {
+        }
+    }
+
+    // ---- persistance -------------------------------------------------------------------------------------------
+
+    private sealed record BucketDto(long M, string Model, long I, long O, long R, long C);
+
+    private sealed record FileDto(string Path, long Offset, long Size, long Mtime, List<string> Ids, List<BucketDto> Buckets);
+
+    private sealed record IndexDto(int Version, List<FileDto> Files);
+
+    private void LoadOnce()
+    {
+        if (_loaded) return;
+        _loaded = true;
+        if (_cacheFile is null || !File.Exists(_cacheFile)) return;
+        try
+        {
+            var dto = JsonSerializer.Deserialize<IndexDto>(File.ReadAllBytes(_cacheFile));
+            if (dto is null || dto.Version != Version) return;
+            foreach (var f in dto.Files)
+            {
+                var usage = new FileUsage { Offset = f.Offset, Size = f.Size, MtimeTicks = f.Mtime, RecentIds = f.Ids };
+                foreach (var b in f.Buckets) usage.Buckets[(b.M, b.Model)] = new TokenCounts(b.I, b.O, b.R, b.C);
+                _files[f.Path] = usage;
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or IOException)
+        {
+            _files.Clear(); // cache illisible : reconstruit
+        }
+    }
+
+    private void Save()
+    {
+        if (_cacheFile is null) return;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(_cacheFile)!);
+            var dto = new IndexDto(Version, _files.Select(p => new FileDto(
+                p.Key, p.Value.Offset, p.Value.Size, p.Value.MtimeTicks, p.Value.RecentIds,
+                p.Value.Buckets.Select(b => new BucketDto(b.Key.Minute, b.Key.Model, b.Value.Input, b.Value.Output, b.Value.CacheRead, b.Value.CacheCreation)).ToList())).ToList());
+            var tmp = _cacheFile + ".tmp";
+            File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(dto));
+            File.Move(tmp, _cacheFile, overwrite: true);
+        }
+        catch (IOException)
+        {
+            // cache best-effort : l'absence de persistance ne doit jamais bloquer l'affichage
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+}

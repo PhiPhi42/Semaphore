@@ -1,0 +1,68 @@
+using System.Globalization;
+using Semaphore.Core;
+using Semaphore.Core.Sessions;
+using Spectre.Console;
+
+namespace Semaphore.Cli.Rendering;
+
+/// <summary>Formatage commun (tokens, barres, états) pour la console.</summary>
+public static class Fmt
+{
+    private static readonly NumberFormatInfo Fr = new() { NumberDecimalSeparator = ",", NumberGroupSeparator = " " };
+
+    public static string Tokens(long n) => n switch
+    {
+        >= 1_000_000 => (n / 1_000_000d).ToString("0.#", Fr) + " M",
+        >= 1_000 => (n / 1_000d).ToString("0.#", Fr) + " k",
+        _ => n.ToString(Fr)
+    };
+
+    public static string Duration(TimeSpan? d) => d switch
+    {
+        null => "-",
+        { TotalHours: >= 1 } t => $"{(int)t.TotalHours} h {t.Minutes:00}",
+        { TotalMinutes: >= 1 } t => $"{(int)t.TotalMinutes} min {t.Seconds:00} s",
+        var t => $"{Math.Max(0, (int)t.Value.TotalSeconds)} s"
+    };
+
+    public static string Truncate(string? text, int max)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "";
+        var single = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return single.Length <= max ? single : single[..Math.Max(0, max - 1)] + "…";
+    }
+
+    /// <summary>Texte déjà échappé pour Spectre (markup).</summary>
+    public static string Safe(string? text, int max = int.MaxValue) => Markup.Escape(Truncate(text, max));
+
+    public static string PercentColor(double pct) => pct >= 85 ? "red" : pct >= 70 ? "yellow" : "green";
+
+    /// <summary>Barre de progression en markup (10 cases par défaut).</summary>
+    public static string Bar(double pct, int width = 10)
+    {
+        var filled = (int)Math.Round(pct / 100d * width);
+        filled = Math.Clamp(filled, 0, width);
+        return $"[{PercentColor(pct)}]{new string('█', filled)}[/][grey]{new string('░', width - filled)}[/]";
+    }
+
+    public static string Context(SessionView s, int width = 10)
+    {
+        if (s.ContextTokens <= 0) return "[grey]" + new string('░', width) + "   - [/]";
+        return $"{Bar(s.ContextPercent, width)} {s.ContextPercent,3:0} %";
+    }
+
+    public static string State(SessionState state) => state switch
+    {
+        SessionState.Running => "[green]● en cours[/]",
+        SessionState.WaitingInput => "[yellow]◆ attend une réponse[/]",
+        _ => "[grey]○ inactive[/]"
+    };
+
+    public static string Place(SessionView s) => s.TmuxTarget is { } t
+        ? $"[blue]{Markup.Escape(t)}[/]"
+        : "[grey]hors tmux[/]";
+
+    public static string Agents(SessionView s) => s.AgentsTotal == 0
+        ? "[grey]-[/]"
+        : s.AgentsActive > 0 ? $"[cyan]{s.AgentsActive}[/][grey]/{s.AgentsTotal}[/]" : $"[grey]0/{s.AgentsTotal}[/]";
+}

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Semaphore.Cli</RootNamespace>
+    <AssemblyName>sem</AssemblyName>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>sem</ToolCommandName>
+    <PackageId>Semaphore.Tool</PackageId>
+    <Description>Sémaphore : console de gestion des sessions Claude Code dans tmux.</Description>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Spectre.Console" Version="0.57.2" />
+    <PackageReference Include="Spectre.Console.Cli" Version="0.57.2" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Semaphore.Core\Semaphore.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,183 @@
+using System.ComponentModel;
+using Semaphore.Core;
+using Semaphore.Core.Sessions;
+using Spectre.Console;
+using Spectre.Console.Cli;
+
+namespace Semaphore.Cli.Commands;
+
+public sealed class NewSettings : CommandSettings
+{
+    [CommandArgument(0, "<projet>")]
+    [Description("Nom d'un projet de ~/Projects ou chemin d'un dossier.")]
+    public string Project { get; init; } = "";
+
+    [CommandOption("-n|--name <NOM>")]
+    [Description("Nom d'affichage de la session Claude.")]
+    public string? Name { get; init; }
+
+    [CommandOption("-m|--message <TEXTE>")]
+    [Description("Premier message envoyé à la session.")]
+    public string? Message { get; init; }
+
+    [CommandOption("--model <MODÈLE>")]
+    public string? Model { get; init; }
+
+    [CommandOption("--effort <NIVEAU>")]
+    [Description("low, medium, high, xhigh ou max.")]
+    public string? Effort { get; init; }
+
+    [CommandOption("--agent <AGENT>")]
+    public string? Agent { get; init; }
+
+    [CommandOption("--permission-mode <MODE>")]
+    [Description("acceptEdits, auto, bypassPermissions, manual, dontAsk ou plan.")]
+    public string? PermissionMode { get; init; }
+
+    [CommandOption("--worktree <NOM>")]
+    [Description("Crée un worktree git pour la session.")]
+    public string? Worktree { get; init; }
+
+    [CommandOption("--from <SESSION>")]
+    [Description("Reprend une session existante en la dupliquant (--resume --fork-session).")]
+    public string? From { get; init; }
+
+    [CommandOption("--bg")]
+    [Description("Lance la session sans basculer dessus.")]
+    public bool Background { get; init; }
+}
+
+public sealed class NewCommand : Command<NewSettings>
+{
+    private readonly SessionCatalog _catalog;
+    private readonly SessionActions _actions;
+
+    public NewCommand(SessionCatalog catalog, SessionActions actions)
+    {
+        _catalog = catalog;
+        _actions = actions;
+    }
+
+    public override int Execute(CommandContext context, NewSettings s, CancellationToken cancellationToken)
+    {
+        var request = new NewSessionRequest
+        {
+            Project = s.Project, Name = s.Name, Message = s.Message, Model = s.Model, Effort = s.Effort,
+            Agent = s.Agent, PermissionMode = s.PermissionMode, Worktree = s.Worktree,
+            From = s.From is null ? null : _catalog.Find(s.From)
+        };
+        var target = _actions.CreateSession(request);
+        AnsiConsole.MarkupLine($"[green]✓[/] Session lancée dans la fenêtre tmux [blue]{Markup.Escape(target)}[/].");
+        if (!s.Background) _actions.GoToWindow(target);
+        return 0;
+    }
+}
+
+public sealed class GoCommand : Command<SessionArgSettings>
+{
+    private readonly SessionCatalog _catalog;
+    private readonly SessionActions _actions;
+
+    public GoCommand(SessionCatalog catalog, SessionActions actions)
+    {
+        _catalog = catalog;
+        _actions = actions;
+    }
+
+    public override int Execute(CommandContext context, SessionArgSettings settings, CancellationToken cancellationToken)
+    {
+        _actions.Go(_catalog.Find(settings.Session));
+        return 0;
+    }
+}
+
+public sealed class SendSettings : SessionArgSettings
+{
+    [CommandArgument(1, "<texte>")]
+    [Description("Message à envoyer (validé par Entrée).")]
+    public string Text { get; init; } = "";
+}
+
+public sealed class SendCommand : Command<SendSettings>
+{
+    private readonly SessionCatalog _catalog;
+    private readonly SessionActions _actions;
+
+    public SendCommand(SessionCatalog catalog, SessionActions actions)
+    {
+        _catalog = catalog;
+        _actions = actions;
+    }
+
+    public override int Execute(CommandContext context, SendSettings settings, CancellationToken cancellationToken)
+    {
+        var session = _catalog.Find(settings.Session);
+        _actions.Send(session, settings.Text);
+        AnsiConsole.MarkupLine($"[green]✓[/] Message envoyé à {Markup.Escape(session.Name)}.");
+        return 0;
+    }
+}
+
+public sealed class CompactSettings : SessionArgSettings
+{
+    [CommandArgument(1, "[instructions]")]
+    [Description("Instructions de résumé passées à /compact.")]
+    public string? Instructions { get; init; }
+}
+
+public sealed class CompactCommand : Command<CompactSettings>
+{
+    private readonly SessionCatalog _catalog;
+    private readonly SessionActions _actions;
+
+    public CompactCommand(SessionCatalog catalog, SessionActions actions)
+    {
+        _catalog = catalog;
+        _actions = actions;
+    }
+
+    public override int Execute(CommandContext context, CompactSettings settings, CancellationToken cancellationToken)
+    {
+        var session = _catalog.Find(settings.Session);
+        _actions.Compact(session, settings.Instructions);
+        AnsiConsole.MarkupLine($"[green]✓[/] /compact envoyé à {Markup.Escape(session.Name)}.");
+        return 0;
+    }
+}
+
+public sealed class ClearSettings : SessionArgSettings
+{
+    [CommandOption("-y|--yes")]
+    [Description("Ne demande pas de confirmation.")]
+    public bool Yes { get; init; }
+}
+
+public sealed class ClearCommand : Command<ClearSettings>
+{
+    private readonly SessionCatalog _catalog;
+    private readonly SessionActions _actions;
+
+    public ClearCommand(SessionCatalog catalog, SessionActions actions)
+    {
+        _catalog = catalog;
+        _actions = actions;
+    }
+
+    public override int Execute(CommandContext context, ClearSettings settings, CancellationToken cancellationToken)
+    {
+        var session = _catalog.Find(settings.Session);
+        if (!settings.Yes)
+        {
+            if (!AnsiConsole.Profile.Capabilities.Interactive)
+                throw new SemException("Confirmation impossible hors terminal interactif : ajoute --yes.");
+            if (!AnsiConsole.Confirm($"Effacer le contexte de [bold]{Markup.Escape(session.Name)}[/] (/clear) ?", defaultValue: false))
+            {
+                AnsiConsole.MarkupLine("[grey]Annulé.[/]");
+                return 0;
+            }
+        }
+        _actions.Clear(session);
+        AnsiConsole.MarkupLine($"[green]✓[/] /clear envoyé à {Markup.Escape(session.Name)}.");
+        return 0;
+    }
+}

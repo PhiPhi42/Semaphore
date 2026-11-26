@@ -1,0 +1,77 @@
+using Semaphore.Core.Transcripts;
+
+namespace Semaphore.Core.Sessions;
+
+public enum SessionState
+{
+    Running,
+    WaitingInput,
+    Idle
+}
+
+/// <summary>Contenu de <c>~/.claude/sessions/&lt;pid&gt;.json</c>.</summary>
+public sealed record SessionFile(
+    int Pid,
+    string SessionId,
+    string? Cwd,
+    string? Name,
+    string? Kind,
+    string? Status,
+    DateTimeOffset? StartedAt,
+    DateTimeOffset? UpdatedAt);
+
+/// <summary>Entrée de <c>claude agents --json</c>.</summary>
+public sealed record AgentEntry(
+    string Id,
+    string SessionId,
+    string? Cwd,
+    string? Kind,
+    string? Name,
+    string? State,
+    string? Status,
+    int? Pid);
+
+/// <summary>Vue consolidée d'une session Claude Code.</summary>
+public sealed record SessionView
+{
+    /// <summary>Identifiant court (8 premiers caractères du sessionId).</summary>
+    public required string Id { get; init; }
+
+    public required string SessionId { get; init; }
+    public required string Name { get; init; }
+    public string? Cwd { get; init; }
+    public string? Kind { get; init; }
+    public SessionState State { get; init; }
+    public int? Pid { get; init; }
+
+    /// <summary>Le processus claude tourne encore.</summary>
+    public bool Alive { get; init; }
+
+    /// <summary>Fenêtre tmux qui héberge la session (null = hors tmux).</summary>
+    public string? TmuxTarget { get; init; }
+
+    public string? TmuxPaneId { get; init; }
+    public string? WindowName { get; init; }
+
+    public string? Model { get; init; }
+    public long ContextTokens { get; init; }
+    public long ContextMax { get; init; }
+    public TokenCounts Tokens { get; init; }
+    public int AgentsActive { get; init; }
+    public int AgentsTotal { get; init; }
+    public string? LastQuestion { get; init; }
+    public DateTimeOffset? StartedAt { get; init; }
+    public DateTimeOffset? UpdatedAt { get; init; }
+    public string? TranscriptPath { get; init; }
+
+    public bool InTmux => TmuxTarget != null;
+
+    public double ContextPercent => ContextMax <= 0 ? 0 : Math.Min(100.0, 100.0 * ContextTokens / ContextMax);
+
+    /// <summary>Session lancée en arrière-plan (<c>claude --bg</c>), qu'on rejoint avec <c>claude attach</c>.</summary>
+    public bool IsBackground => Kind != null && (Kind.Equals("bg", StringComparison.OrdinalIgnoreCase)
+                                                 || Kind.StartsWith("background", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Nom de projet court, utilisé pour la désignation et le nom de fenêtre.</summary>
+    public string Project => Slug.ForDirectory(Cwd);
+}

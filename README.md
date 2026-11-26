@@ -3,7 +3,7 @@
 Gestionnaire de sessions Claude Code : console (`sem`) + PWA, alimentés par un démon local (`sem serve`).
 
 - Maquette navigable : `maquette/index.html` (publiée : https://claude.ai/artifact/8xopzBpuuvfkhEn8jp5AZJ)
-- Statut : maquette uniquement, aucune implémentation.
+- Statut : maquette + lot 1 (console `sem`, ci-dessous). Démon `sem serve` et PWA : à venir.
 
 ## Sources de données (vérifiées sur l'iMac le 2026-11-26)
 
@@ -25,3 +25,29 @@ Gestionnaire de sessions Claude Code : console (`sem`) + PWA, alimentés par un 
 2. Interaction : imposer tmux, ou passer par le SDK (`claude -p --resume`), incompatible avec une TUI ouverte en parallèle.
 3. Accès distant : Tailscale (le démon peut écrire dans les sessions, ne pas l'exposer publiquement).
 4. Stack : à décider (proposition : .NET minimal API + Angular PWA, cohérent avec Quorum/SGeelt).
+
+## Console
+
+Outil .NET 10 (`sem`) qui pilote les sessions Claude Code dans une session tmux dédiée (`sem`, une fenêtre par session). Prérequis : `tmux` (Homebrew) et `claude` dans le PATH.
+
+Installation :
+
+```bash
+dotnet pack src/Semaphore.Cli -c Release -o ./nupkg
+dotnet tool install -g Semaphore.Tool --add-source ./nupkg   # mise à jour : dotnet tool update -g ...
+```
+
+Commandes (`<s>` = id court, préfixe de sessionId, nom de fenêtre ou partie du nom) :
+
+| Commande | Rôle |
+|---|---|
+| `sem` | tableau de bord interactif : ↑↓ choisir, ⏎ basculer, n nouvelle, v détail, c /compact, x /clear, a agents, s envoyer, q quitter |
+| `sem ls [--json]` | liste des sessions (état, contexte, tokens, agents, dernière question) |
+| `sem show <s>` | questions, contexte, tokens par tour, agents |
+| `sem agents <s> [--full]` | sous-agents : type, consigne, outils, tokens, durée, rapport |
+| `sem usage` | tokens sur 5 h / aujourd'hui / 7 jours par modèle (valeurs absolues, pas d'API de quota) |
+| `sem new <projet\|chemin> [-n] [-m] [--model] [--effort] [--agent] [--permission-mode] [--worktree] [--from <s>] [--bg]` | nouvelle session dans une fenêtre tmux |
+| `sem go <s>` | bascule (`switch-client` dans tmux, sinon `attach`) ; rouvre une session hors tmux (`claude attach` / `claude --resume`) |
+| `sem send <s> "texte"`, `sem compact <s> [instructions]`, `sem clear <s> [--yes]` | écrit dans la session via `tmux send-keys` (session dans tmux uniquement) |
+
+Variables : `SEM_TMUX_SESSION` (défaut `sem`), `SEM_PROJECTS` (défaut `~/Projects`), `SEM_CONTEXT_MAX` / `SEM_CONTEXT_MAX_1M` (tailles de contexte, 200 000 / 1 000 000). L'index d'usage est mis en cache dans `~/.cache/semaphore/`.
