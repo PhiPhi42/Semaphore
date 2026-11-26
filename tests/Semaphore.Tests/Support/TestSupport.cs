@@ -141,6 +141,7 @@ public sealed class FakeTmux : ITmux
     public List<TmuxPane> Panes { get; } = [];
     public List<(string Session, string Name, string Dir, IReadOnlyList<string> Command)> Created { get; } = [];
     public List<(string Pane, string Text)> Sent { get; } = [];
+    public List<(string Pane, string Text)> SentWithClear { get; } = [];
     public List<string> GoTargets { get; } = [];
     public string NextTarget { get; set; } = "sem:9";
 
@@ -153,7 +154,11 @@ public sealed class FakeTmux : ITmux
         return NextTarget;
     }
 
-    public void SendLine(string paneId, string text) => Sent.Add((paneId, text));
+    public void SendLine(string paneId, string text, bool clearInputFirst = false)
+    {
+        Sent.Add((paneId, text));
+        if (clearInputFirst) SentWithClear.Add((paneId, text));
+    }
     public void Go(string windowTarget) => GoTargets.Add(windowTarget);
 }
 

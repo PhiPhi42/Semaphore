@@ -1,3 +1,4 @@
+using Semaphore.Core.Processes;
 using Semaphore.Core.Terminal;
 
 namespace Semaphore.Core.Sessions;
@@ -28,12 +29,20 @@ public sealed class SessionActions
     private readonly ITmux _tmux;
     private readonly SemOptions _options;
     private readonly Func<string?> _locateClaude;
+    private readonly IProcessTable? _processes;
 
-    public SessionActions(ITmux tmux, SemOptions options, Func<string?>? locateClaude = null)
+    private static readonly HashSet<string> Shells = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "-sh", "-bash", "-zsh"
+    };
+
+    /// <param name="processes">Si fourni, permet de revérifier avant chaque envoi que le panneau héberge bien le processus claude.</param>
+    public SessionActions(ITmux tmux, SemOptions options, Func<string?>? locateClaude = null, IProcessTable? processes = null)
     {
         _tmux = tmux;
         _options = options;
         _locateClaude = locateClaude ?? (() => ExecutableLocator.Find("claude"));
+        _processes = processes;
     }
 
     /// <summary>Résout un nom de projet ou un chemin en dossier existant.</summary>
@@ -63,6 +72,11 @@ public sealed class SessionActions
         if (r.PermissionMode != null && !PermissionModes.Contains(r.PermissionMode))
             throw new SemException($"Mode de permission invalide « {r.PermissionMode} » (valeurs : {string.Join(", ", PermissionModes)}).");
 
+        RejectDash("--name", r.Name);
+        RejectDash("--model", r.Model);
+        RejectDash("--worktree", r.Worktree);
+        RejectDash("--agent", r.Agent);
+
         var args = new List<string>();
         void Option(string flag, string? value)
         {
@@ -87,6 +101,13 @@ public sealed class SessionActions
         return args;
     }
 
+    // Une valeur commençant par « - » serait lue par claude comme une autre option.
+    private static void RejectDash(string option, string? value)
+    {
+        if (value != null && value.TrimStart().StartsWith('-'))
+            throw new SemException($"Valeur invalide pour {option} : « {value} » (ne doit pas commencer par « - »).");
+    }
+
     /// <summary>Ouvre une nouvelle fenêtre tmux qui lance claude. Renvoie la cible <c>session:index</c>.</summary>
     public string CreateSession(NewSessionRequest request)
     {
@@ -107,7 +128,7 @@ public sealed class SessionActions
         List<string> command;
         if (session.Alive && session.IsBackground)
         {
-            command = [claude, "attach", session.Id];
+            command = [claude, "attach", session.JobId ?? session.Id]; // claude attach attend l'id de job (celui de claude agents)
         }
         else if (session.Alive)
         {
@@ -131,18 +152,47 @@ public sealed class SessionActions
 
     public void GoToWindow(string target) => _tmux.Go(target);
 
-    public void Send(SessionView session, string text)
+    /// <summary>
+    /// Écrit dans la session. Refusé si elle attend une réponse (sauf <paramref name="allowWaiting"/>) ou si le panneau
+    /// n'est plus celui de claude (revérifié ici, juste avant l'envoi).
+    /// </summary>
+    public void Send(SessionView session, string text, bool allowWaiting = false) => Deliver(session, text, allowWaiting, clearInputFirst: false);
+
+    public void Compact(SessionView session, string? instructions, bool allowWaiting = false) =>
+        Deliver(session, string.IsNullOrWhiteSpace(instructions) ? "/compact" : "/compact " + instructions.Trim(), allowWaiting, clearInputFirst: true);
+
+    public void Clear(SessionView session, bool allowWaiting = false) => Deliver(session, "/clear", allowWaiting, clearInputFirst: true);
+
+    private void Deliver(SessionView session, string text, bool allowWaiting, bool clearInputFirst)
     {
         if (string.IsNullOrWhiteSpace(text)) throw new SemException("Le message est vide.");
         if (session.TmuxPaneId is null)
             throw new SemException($"« {session.Name} » n'est pas dans tmux : impossible de lui écrire. Ouvre-la d'abord avec « sem go {session.Id} ».");
-        _tmux.SendLine(session.TmuxPaneId, text);
+        if (session.State == SessionState.WaitingInput && !allowWaiting)
+            throw new SemException($"« {session.Name} » attend une réponse (autorisation ou question) : ton texte serait pris pour cette réponse. Confirme explicitement (--yes).");
+
+        var pane = VerifyPane(session);
+        _tmux.SendLine(pane.PaneId, text, clearInputFirst);
     }
 
-    public void Compact(SessionView session, string? instructions) =>
-        Send(session, string.IsNullOrWhiteSpace(instructions) ? "/compact" : "/compact " + instructions.Trim());
+    /// <summary>Revérifie, avec des données fraîches, que le panneau visé héberge toujours la session et peut recevoir du texte.</summary>
+    private TmuxPane VerifyPane(SessionView session)
+    {
+        var pane = _tmux.ListPanes().FirstOrDefault(p => p.PaneId == session.TmuxPaneId)
+                   ?? throw new SemException($"La fenêtre de « {session.Name} » n'existe plus : rien n'a été envoyé.");
+        if (pane.InMode)
+            throw new SemException($"La fenêtre de « {session.Name} » est en mode copie/défilement : quitte-le (q) puis réessaie.");
+        if (pane.CurrentCommand is { } cmd && Shells.Contains(cmd))
+            throw new SemException($"La fenêtre de « {session.Name} » exécute un shell ({cmd}) et non claude : rien n'a été envoyé.");
 
-    public void Clear(SessionView session) => Send(session, "/clear");
+        if (_processes != null && session.Pid is { } pid)
+        {
+            var tree = _processes.Snapshot();
+            if (!tree.Exists(pid) || !tree.StartMatches(pid, session.ProcStart) || !tree.SelfAndAncestors(pid).Contains(pane.PanePid))
+                throw new SemException($"Le processus claude de « {session.Name} » n'est plus dans cette fenêtre : rien n'a été envoyé.");
+        }
+        return pane;
+    }
 
     private string OpenWindow(string slug, string dir, IReadOnlyList<string> command)
     {

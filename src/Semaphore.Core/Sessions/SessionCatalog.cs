@@ -33,31 +33,76 @@ public sealed class SessionCatalog
     /// <summary>Message d'avertissement éventuel (claude agents indisponible, tmux absent…).</summary>
     public string? Warning => _agents.LastError;
 
+    /// <summary>Toutes les sessions, avec transcriptions et état fourni par <c>claude agents</c>.</summary>
     public IReadOnlyList<SessionView> Load()
     {
-        var tree = _processes.Snapshot();
-        var panes = _tmux.ListPanes();
-        var panesByPid = new Dictionary<int, TmuxPane>();
-        foreach (var pane in panes) panesByPid[pane.PanePid] = pane;
+        var agents = new Dictionary<string, AgentEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var agent in _agents.List()) agents[agent.SessionId] = agent; // doublon : le dernier gagne
 
-        var agents = _agents.List().ToDictionary(a => a.SessionId, StringComparer.OrdinalIgnoreCase);
+        return LoadCore(agents)
+            .Select(v => Enrich(v, agents.GetValueOrDefault(v.SessionId)))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Résolution légère d'une session (id court, préfixe de sessionId, nom…) : fichiers de session et tmux seulement,
+    /// sans transcription. <c>claude agents</c> n'est appelé que si la clé n'est pas trouvée parmi les sessions vivantes.
+    /// La vue renvoyée n'a donc ni contexte ni tokens ; voir <see cref="FindDetailed"/>.
+    /// </summary>
+    public SessionView Find(string key)
+    {
+        var lite = LoadCore(new Dictionary<string, AgentEntry>());
+        if (SessionResolver.TryResolve(lite, key) is { } found) return found;
+
+        var all = Load(); // la clé peut désigner une session connue seulement de claude agents
+        return SessionResolver.Resolve(all, key);
+    }
+
+    /// <summary>
+    /// Comme <see cref="Find"/>, puis complète cette seule session : transcription (contexte, tokens, questions, agents)
+    /// et, si <paramref name="agentState"/>, état précis fourni par <c>claude agents</c> (attente de réponse).
+    /// </summary>
+    public SessionView FindDetailed(string key, bool agentState = true)
+    {
+        var session = Find(key);
+        var agent = agentState
+            ? _agents.List().FirstOrDefault(a => a.SessionId.Equals(session.SessionId, StringComparison.OrdinalIgnoreCase))
+            : null;
+        return Enrich(session, agent);
+    }
+
+    /// <summary>Sessions sans transcription : fichiers de session vivants + sessions connues de claude agents (si fournies) + tmux.</summary>
+    private List<SessionView> LoadCore(IReadOnlyDictionary<string, AgentEntry> agents)
+    {
+        var tree = _processes.Snapshot();
+        var panesByPid = new Dictionary<int, TmuxPane>();
+        foreach (var pane in _tmux.ListPanes()) panesByPid[pane.PanePid] = pane;
+
+        var alive = _files.ReadAll()
+            .Where(f => tree.Exists(f.Pid) && tree.StartMatches(f.Pid, f.ProcStart)) // pid disparu ou réutilisé : fichier orphelin
+            .GroupBy(f => f.SessionId, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToList();
+        var livePids = new HashSet<int>(alive.Select(f => f.Pid));
+        foreach (var agent in agents.Values)
+            if (agent.Pid is { } p && tree.Exists(p)) livePids.Add(p);
+
         var views = new List<SessionView>();
         var handled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var file in _files.ReadAll())
+        foreach (var file in alive)
         {
-            if (!tree.Exists(file.Pid)) continue; // processus disparu : fichier orphelin
-            if (!handled.Add(file.SessionId)) continue;
+            handled.Add(file.SessionId);
             agents.TryGetValue(file.SessionId, out var agent);
-            views.Add(Build(file.SessionId, file, agent, alive: true, FindPane(tree, panesByPid, file.Pid)));
+            views.Add(Build(file.SessionId, file, agent, alive: true, FindPane(tree, panesByPid, livePids, file.Pid)));
         }
 
         // Sessions connues de claude mais sans processus vivant (en arrière-plan, terminées…) : toujours visibles.
         foreach (var agent in agents.Values)
         {
             if (!handled.Add(agent.SessionId)) continue;
-            var alive = agent.Pid is { } pid && tree.Exists(pid);
-            views.Add(Build(agent.SessionId, null, agent, alive, alive ? FindPane(tree, panesByPid, agent.Pid!.Value) : null));
+            var isAlive = agent.Pid is { } pid && tree.Exists(pid);
+            views.Add(Build(agent.SessionId, null, agent, isAlive, isAlive ? FindPane(tree, panesByPid, livePids, agent.Pid!.Value) : null));
         }
 
         return views
@@ -67,14 +112,17 @@ public sealed class SessionCatalog
             .ToList();
     }
 
-    /// <summary>Retrouve une session par id court, préfixe de sessionId, nom de fenêtre ou partie du nom.</summary>
-    public SessionView Find(string key) => SessionResolver.Resolve(Load(), key);
-
-    /// <summary>Premier panneau tmux ancêtre du processus (le pane_pid est le shell ou claude lui-même).</summary>
-    private static TmuxPane? FindPane(ProcessTree tree, Dictionary<int, TmuxPane> panesByPid, int pid)
+    /// <summary>
+    /// Premier panneau tmux ancêtre du processus (le pane_pid est le shell ou claude lui-même). La remontée s'arrête
+    /// dès qu'un ancêtre est le pid d'une autre session vivante : on ne s'accroche pas au panneau d'une autre session.
+    /// </summary>
+    private static TmuxPane? FindPane(ProcessTree tree, Dictionary<int, TmuxPane> panesByPid, HashSet<int> livePids, int pid)
     {
         foreach (var ancestor in tree.SelfAndAncestors(pid))
+        {
+            if (ancestor != pid && livePids.Contains(ancestor)) return null;
             if (panesByPid.TryGetValue(ancestor, out var pane)) return pane;
+        }
         return null;
     }
 
@@ -84,21 +132,12 @@ public sealed class SessionCatalog
         var kind = file?.Kind ?? agent?.Kind;
         var name = FirstNonEmpty(file?.Name, agent?.Name) ?? Slug.ForDirectory(cwd);
 
-        TranscriptState? stats = null;
-        string? transcript = _locator.Find(sessionId);
-        if (transcript != null)
-        {
-            try { stats = _cache.Get(transcript); }
-            catch (Exception ex) when (ex is IOException or SemException or UnauthorizedAccessException) { }
-        }
-
-        var (active, total) = transcript != null ? _subagents.Count(transcript) : (0, 0);
-        var context = stats?.LastUsage.Context ?? 0;
-
         return new SessionView
         {
             Id = sessionId[..Math.Min(8, sessionId.Length)],
             SessionId = sessionId,
+            JobId = FirstNonEmpty(agent?.Id, file?.JobId),
+            ProcStart = file?.ProcStart,
             Name = name,
             Cwd = cwd,
             Kind = kind,
@@ -108,6 +147,29 @@ public sealed class SessionCatalog
             TmuxTarget = pane?.WindowTarget,
             TmuxPaneId = pane?.PaneId,
             WindowName = pane?.WindowName,
+            StartedAt = file?.StartedAt,
+            UpdatedAt = file?.UpdatedAt
+        };
+    }
+
+    /// <summary>Ajoute transcription (modèle, contexte, tokens, dernière question), sous-agents et état fourni par claude agents.</summary>
+    private SessionView Enrich(SessionView view, AgentEntry? agent)
+    {
+        TranscriptState? stats = null;
+        var transcript = _locator.Find(view.SessionId);
+        if (transcript != null)
+        {
+            try { stats = _cache.Get(transcript); }
+            catch (Exception ex) when (ex is IOException or SemException or UnauthorizedAccessException) { }
+        }
+
+        var (active, total) = transcript != null ? _subagents.Count(transcript) : (0, 0);
+        var context = stats?.LastUsage.Context ?? 0;
+
+        return view with
+        {
+            JobId = view.JobId ?? agent?.Id,
+            State = agent?.State != null ? SessionStateMapper.Map(agent.State, agent.Status) : view.State,
             Model = stats?.Model,
             ContextTokens = context,
             ContextMax = _options.ContextMaxFor(stats?.Model, context),
@@ -115,8 +177,7 @@ public sealed class SessionCatalog
             AgentsActive = active,
             AgentsTotal = total,
             LastQuestion = stats?.LastQuestion,
-            StartedAt = file?.StartedAt,
-            UpdatedAt = file?.UpdatedAt ?? stats?.LastAt,
+            UpdatedAt = view.UpdatedAt ?? stats?.LastAt,
             TranscriptPath = transcript
         };
     }
@@ -127,11 +188,19 @@ public sealed class SessionCatalog
 /// <summary>Traduit l'état fourni par <c>claude agents</c> (prioritaire) ou le <c>status</c> du fichier de session.</summary>
 public static class SessionStateMapper
 {
+    private static readonly HashSet<string> IdleStates = new(StringComparer.Ordinal)
+    {
+        "idle", "inactive", "done", "finished", "completed", "stopped", "ended", "exited"
+    };
+
     public static SessionState Map(string? agentState, string? status)
     {
         var value = !string.IsNullOrWhiteSpace(agentState) ? agentState : status;
         if (string.IsNullOrWhiteSpace(value)) return SessionState.Idle;
-        value = value.ToLowerInvariant();
+        value = value.Trim().ToLowerInvariant();
+
+        // Égalité d'abord : « inactive » contient « active » mais n'est pas en cours.
+        if (IdleStates.Contains(value)) return SessionState.Idle;
         if (value.Contains("block") || value.Contains("wait") || value.Contains("input") || value.Contains("permission"))
             return SessionState.WaitingInput;
         if (value.Contains("work") || value.Contains("busy") || value.Contains("run") || value.Contains("active"))

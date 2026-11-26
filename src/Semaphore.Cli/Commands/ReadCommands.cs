@@ -53,7 +53,8 @@ public sealed class LsCommand : Command<LsSettings>
             return 0;
         }
 
-        AnsiConsole.Write(SessionTable.Build(sessions));
+        if (Console.IsOutputRedirected) AnsiConsole.Profile.Width = 160; // sortie redirigée : pas de largeur de terminal
+        AnsiConsole.Write(SessionTable.Build(sessions, questionWidth: SessionTable.QuestionWidthFor(AnsiConsole.Profile.Width)));
         if (_catalog.Warning is { } warning) AnsiConsole.MarkupLine($"[yellow]⚠ {Fmt.Safe(warning)}[/]");
         return 0;
     }
@@ -79,7 +80,7 @@ public sealed class ShowCommand : Command<ShowSettings>
 
     public override int Execute(CommandContext context, ShowSettings settings, CancellationToken cancellationToken)
     {
-        AnsiConsole.Write(_renderer.Show(_catalog.Find(settings.Session), settings.All));
+        AnsiConsole.Write(_renderer.Show(_catalog.FindDetailed(settings.Session), settings.All));
         return 0;
     }
 }
@@ -104,7 +105,7 @@ public sealed class AgentsCommand : Command<AgentsSettings>
 
     public override int Execute(CommandContext context, AgentsSettings settings, CancellationToken cancellationToken)
     {
-        AnsiConsole.Write(_renderer.Agents(_catalog.Find(settings.Session), settings.Full));
+        AnsiConsole.Write(_renderer.Agents(_catalog.FindDetailed(settings.Session, agentState: false), settings.Full));
         return 0;
     }
 }
@@ -118,6 +119,7 @@ public sealed class UsageCommand : Command
     public override int Execute(CommandContext context, CancellationToken cancellationToken)
     {
         var report = AnsiConsole.Status().Start("Lecture des transcriptions…", _ => _usage.Compute());
+        _usage.Flush();
         AnsiConsole.Write(DetailRenderer.Usage(report));
         return 0;
     }

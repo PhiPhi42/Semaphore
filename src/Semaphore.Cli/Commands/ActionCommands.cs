@@ -96,6 +96,24 @@ public sealed class SendSettings : SessionArgSettings
     [CommandArgument(1, "<texte>")]
     [Description("Message à envoyer (validé par Entrée).")]
     public string Text { get; init; } = "";
+
+    [CommandOption("-y|--yes")]
+    [Description("Confirme l'envoi même si la session attend une réponse.")]
+    public bool Yes { get; init; }
+}
+
+/// <summary>Confirmation explicite avant d'écrire dans une session qui attend une réponse (le texte serait pris pour cette réponse).</summary>
+public static class WaitingGuard
+{
+    public static bool Confirm(SessionView session, bool yes)
+    {
+        if (session.State != SessionState.WaitingInput || yes) return true;
+        if (!AnsiConsole.Profile.Capabilities.Interactive)
+            throw new SemException($"« {session.Name} » attend une réponse : ajoute --yes pour envoyer quand même.");
+        return AnsiConsole.Confirm(
+            $"[yellow]{Markup.Escape(session.Name)} attend une réponse[/] (autorisation ou question) : le texte serait pris pour cette réponse. Envoyer quand même ?",
+            defaultValue: false);
+    }
 }
 
 public sealed class SendCommand : Command<SendSettings>
@@ -111,8 +129,9 @@ public sealed class SendCommand : Command<SendSettings>
 
     public override int Execute(CommandContext context, SendSettings settings, CancellationToken cancellationToken)
     {
-        var session = _catalog.Find(settings.Session);
-        _actions.Send(session, settings.Text);
+        var session = _catalog.FindDetailed(settings.Session);
+        if (!WaitingGuard.Confirm(session, settings.Yes)) { AnsiConsole.MarkupLine("[grey]Annulé.[/]"); return 0; }
+        _actions.Send(session, settings.Text, allowWaiting: true);
         AnsiConsole.MarkupLine($"[green]✓[/] Message envoyé à {Markup.Escape(session.Name)}.");
         return 0;
     }
@@ -123,6 +142,10 @@ public sealed class CompactSettings : SessionArgSettings
     [CommandArgument(1, "[instructions]")]
     [Description("Instructions de résumé passées à /compact.")]
     public string? Instructions { get; init; }
+
+    [CommandOption("-y|--yes")]
+    [Description("Confirme même si la session attend une réponse.")]
+    public bool Yes { get; init; }
 }
 
 public sealed class CompactCommand : Command<CompactSettings>
@@ -138,8 +161,9 @@ public sealed class CompactCommand : Command<CompactSettings>
 
     public override int Execute(CommandContext context, CompactSettings settings, CancellationToken cancellationToken)
     {
-        var session = _catalog.Find(settings.Session);
-        _actions.Compact(session, settings.Instructions);
+        var session = _catalog.FindDetailed(settings.Session);
+        if (!WaitingGuard.Confirm(session, settings.Yes)) { AnsiConsole.MarkupLine("[grey]Annulé.[/]"); return 0; }
+        _actions.Compact(session, settings.Instructions, allowWaiting: true);
         AnsiConsole.MarkupLine($"[green]✓[/] /compact envoyé à {Markup.Escape(session.Name)}.");
         return 0;
     }
@@ -165,7 +189,7 @@ public sealed class ClearCommand : Command<ClearSettings>
 
     public override int Execute(CommandContext context, ClearSettings settings, CancellationToken cancellationToken)
     {
-        var session = _catalog.Find(settings.Session);
+        var session = _catalog.FindDetailed(settings.Session);
         if (!settings.Yes)
         {
             if (!AnsiConsole.Profile.Capabilities.Interactive)
@@ -176,7 +200,8 @@ public sealed class ClearCommand : Command<ClearSettings>
                 return 0;
             }
         }
-        _actions.Clear(session);
+        if (!WaitingGuard.Confirm(session, settings.Yes)) { AnsiConsole.MarkupLine("[grey]Annulé.[/]"); return 0; }
+        _actions.Clear(session, allowWaiting: true);
         AnsiConsole.MarkupLine($"[green]✓[/] /clear envoyé à {Markup.Escape(session.Name)}.");
         return 0;
     }

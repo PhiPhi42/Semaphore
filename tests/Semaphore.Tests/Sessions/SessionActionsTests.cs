@@ -312,6 +312,7 @@ public class SessionActionsTests : IDisposable
     [Fact]
     public void Send_ecrit_dans_le_panneau_de_la_session()
     {
+        _tmux.Panes.Add(new TmuxPane("sem", 1, "demo", "%9", 10));
         Actions().Send(Views.Session(tmuxTarget: "sem:1", paneId: "%9", alive: true), "fais ceci");
 
         Assert.Equal([("%9", "fais ceci")], _tmux.Sent);
@@ -344,6 +345,7 @@ public class SessionActionsTests : IDisposable
     public void Compact_avec_et_sans_instructions()
     {
         var s = Views.Session(paneId: "%1", tmuxTarget: "sem:1");
+        _tmux.Panes.Add(new TmuxPane("sem", 1, "demo", "%1", 10));
 
         Actions().Compact(s, null);
         Actions().Compact(s, "  ");
@@ -355,9 +357,11 @@ public class SessionActionsTests : IDisposable
     [Fact]
     public void Clear_envoie_slash_clear()
     {
+        _tmux.Panes.Add(new TmuxPane("sem", 1, "demo", "%1", 10));
         Actions().Clear(Views.Session(paneId: "%1", tmuxTarget: "sem:1"));
 
         Assert.Equal([("%1", "/clear")], _tmux.Sent);
+        Assert.Equal([("%1", "/clear")], _tmux.SentWithClear); // la ligne de saisie est vidée avant /clear
     }
 
     [Fact]

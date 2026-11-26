@@ -16,6 +16,7 @@ public sealed class UsageIndex
 {
     private const int Version = 1;
     private const int RecentIdsKept = 16;
+    private static readonly TimeSpan SaveEvery = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan Horizon = TimeSpan.FromDays(7) + TimeSpan.FromHours(1);
     private static readonly byte[] TypeAssistant = "\"type\":\"assistant\""u8.ToArray();
     private static readonly byte[] UsageKey = "\"usage\":"u8.ToArray();
@@ -25,6 +26,8 @@ public sealed class UsageIndex
     private readonly string? _cacheFile;
     private readonly Dictionary<string, FileUsage> _files = new(StringComparer.Ordinal);
     private bool _loaded;
+    private bool _dirty;
+    private DateTimeOffset _lastSave = DateTimeOffset.MinValue;
 
     public UsageIndex(ClaudePaths paths, TimeProvider time, string? cacheDir = null)
     {
@@ -46,8 +49,8 @@ public sealed class UsageIndex
     {
         LoadOnce();
         var now = _time.GetUtcNow();
-        var changed = Refresh(now);
-        if (changed) Save();
+        if (Refresh(now)) _dirty = true;
+        if (_dirty && now - _lastSave >= SaveEvery) Flush();
 
         var localNow = _time.GetLocalNow();
         var midnight = new DateTimeOffset(localNow.Date, localNow.Offset);
@@ -56,6 +59,14 @@ public sealed class UsageIndex
             Sum("5 h", now - TimeSpan.FromHours(5), now),
             Sum("Aujourd'hui", midnight, now),
             Sum("7 jours", now - TimeSpan.FromDays(7), now));
+    }
+
+    /// <summary>Écrit l'index sur disque s'il a changé (à appeler en quittant ; sinon la sauvegarde a lieu au plus toutes les 3 minutes).</summary>
+    public void Flush()
+    {
+        if (!_dirty) return;
+        if (Save()) _dirty = false;
+        _lastSave = _time.GetUtcNow();
     }
 
     private UsageWindow Sum(string label, DateTimeOffset from, DateTimeOffset to)
@@ -100,14 +111,19 @@ public sealed class UsageIndex
                     usage.Buckets.Clear();
                     usage.RecentIds.Clear();
                 }
+                // Les lignes sont appliquées à un état temporaire : une erreur de lecture ne laisse aucun compteur partiel.
+                var scratch = new FileUsage { RecentIds = new List<string>(usage.RecentIds) };
                 try
                 {
-                    usage.Offset = JsonlTail.Read(path, usage.Offset, line => ApplyLine(usage, line, cutoff));
+                    usage.Offset = JsonlTail.Read(path, usage.Offset, line => ApplyLine(scratch, line, cutoff));
                 }
-                catch (IOException)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     continue; // fichier verrouillé/supprimé entre-temps : on réessaiera
                 }
+                usage.RecentIds = scratch.RecentIds;
+                foreach (var (key, tokens) in scratch.Buckets)
+                    usage.Buckets[key] = usage.Buckets.GetValueOrDefault(key) + tokens;
                 usage.Size = info.Length;
                 usage.MtimeTicks = info.LastWriteTimeUtc.Ticks;
                 changed = true;
@@ -178,10 +194,10 @@ public sealed class UsageIndex
         {
             var dto = JsonSerializer.Deserialize<IndexDto>(File.ReadAllBytes(_cacheFile));
             if (dto is null || dto.Version != Version) return;
-            foreach (var f in dto.Files)
+            foreach (var f in dto.Files ?? [])
             {
-                var usage = new FileUsage { Offset = f.Offset, Size = f.Size, MtimeTicks = f.Mtime, RecentIds = f.Ids };
-                foreach (var b in f.Buckets) usage.Buckets[(b.M, b.Model)] = new TokenCounts(b.I, b.O, b.R, b.C);
+                var usage = new FileUsage { Offset = f.Offset, Size = f.Size, MtimeTicks = f.Mtime, RecentIds = f.Ids ?? new List<string>() };
+                foreach (var b in f.Buckets ?? []) usage.Buckets[(b.M, b.Model)] = new TokenCounts(b.I, b.O, b.R, b.C);
                 _files[f.Path] = usage;
             }
         }
@@ -191,9 +207,9 @@ public sealed class UsageIndex
         }
     }
 
-    private void Save()
+    private bool Save()
     {
-        if (_cacheFile is null) return;
+        if (_cacheFile is null) return true;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_cacheFile)!);
@@ -203,13 +219,11 @@ public sealed class UsageIndex
             var tmp = _cacheFile + ".tmp";
             File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(dto));
             File.Move(tmp, _cacheFile, overwrite: true);
+            return true;
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // cache best-effort : l'absence de persistance ne doit jamais bloquer l'affichage
-        }
-        catch (UnauthorizedAccessException)
-        {
+            return false; // cache best-effort : l'absence de persistance ne doit jamais bloquer l'affichage
         }
     }
 }

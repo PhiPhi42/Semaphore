@@ -1,3 +1,4 @@
+using Semaphore.Cli.Commands;
 using Semaphore.Cli.Rendering;
 using Semaphore.Core;
 using Semaphore.Core.Sessions;
@@ -24,8 +25,12 @@ public sealed class DashboardCommand : Command
     private readonly ClaudePaths _paths;
     private readonly TimeProvider _time;
 
+    // Instantané partagé entre la tâche de rafraîchissement (écriture) et l'interface (lecture), protégé par _lock.
+    private readonly object _lock = new();
     private IReadOnlyList<SessionView> _sessions = [];
     private UsageReport? _usageReport;
+    private string? _refreshError;
+    private int _version;
     private DateTimeOffset _usageAt = DateTimeOffset.MinValue;
     private string? _selectedId;
 
@@ -47,11 +52,13 @@ public sealed class DashboardCommand : Command
         if (!AnsiConsole.Profile.Capabilities.Interactive || Console.IsInputRedirected || Console.IsOutputRedirected)
         {
             AnsiConsole.MarkupLine("[yellow]Terminal non interactif : affichage statique (voir « sem ls »).[/]");
+            AnsiConsole.Profile.Width = 160;
             AnsiConsole.Write(SessionTable.Build(_catalog.Load()));
             return 0;
         }
 
         AnsiConsole.Status().Start("Lecture des sessions…", _ => Reload(force: true));
+        // Un échec du premier chargement n'empêche pas d'ouvrir le tableau : l'erreur est affichée.
         Console.CursorVisible = false;
         try
         {
@@ -68,6 +75,7 @@ public sealed class DashboardCommand : Command
         finally
         {
             Console.CursorVisible = true;
+            _usage.Flush();
         }
         return 0;
     }
@@ -77,54 +85,100 @@ public sealed class DashboardCommand : Command
     private Key RunLive(CancellationToken ct)
     {
         var result = Key.None;
-        AnsiConsole.Live(Render()).AutoClear(false).Start(live =>
+        // Le rafraîchissement (ps, tmux, claude agents, transcriptions) tourne en tâche de fond : l'interface reste réactive.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var refresher = Task.Run(() => RefreshLoop(stop.Token), CancellationToken.None);
+        try
         {
-            var nextRefresh = _time.GetUtcNow() + RefreshEvery;
-            while (result == Key.None && !ct.IsCancellationRequested)
+            AnsiConsole.Live(Render()).AutoClear(false).Start(live =>
             {
-                if (Console.KeyAvailable)
+                var shownVersion = Volatile.Read(ref _version);
+                while (result == Key.None && !ct.IsCancellationRequested)
                 {
-                    result = OnKey(Console.ReadKey(intercept: true));
-                    live.UpdateTarget(Render());
-                    live.Refresh();
-                    continue;
+                    var redraw = false;
+                    if (Console.KeyAvailable)
+                    {
+                        result = OnKey(Console.ReadKey(intercept: true));
+                        redraw = true;
+                    }
+                    else if (shownVersion != Volatile.Read(ref _version))
+                    {
+                        shownVersion = Volatile.Read(ref _version);
+                        redraw = true;
+                    }
+
+                    if (redraw)
+                    {
+                        live.UpdateTarget(Render());
+                        live.Refresh();
+                        continue;
+                    }
+                    Thread.Sleep(40);
                 }
-                if (_time.GetUtcNow() >= nextRefresh)
-                {
-                    Reload(force: false);
-                    live.UpdateTarget(Render());
-                    live.Refresh();
-                    nextRefresh = _time.GetUtcNow() + RefreshEvery;
-                }
-                Thread.Sleep(40);
-            }
-        });
+            });
+        }
+        finally
+        {
+            stop.Cancel();
+            try { refresher.Wait(); } catch (AggregateException) { }
+        }
         return result;
     }
 
+    private void RefreshLoop(CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            Reload(force: false);
+            if (token.WaitHandle.WaitOne(RefreshEvery)) return;
+        }
+    }
+
+    /// <summary>Recharge sessions et usage. Une erreur garde le dernier instantané et s'affiche en avertissement.</summary>
     private void Reload(bool force)
     {
-        _sessions = _catalog.Load();
-        if (_selectedId == null || _sessions.All(s => s.Id != _selectedId)) _selectedId = _sessions.FirstOrDefault()?.Id;
-
-        var now = _time.GetUtcNow();
-        if (force || now - _usageAt >= UsageRefreshEvery)
+        try
         {
-            _usageReport = _usage.Compute();
-            _usageAt = now;
+            var sessions = _catalog.Load();
+            UsageReport? report = null;
+            var now = _time.GetUtcNow();
+            if (force || now - _usageAt >= UsageRefreshEvery)
+            {
+                report = _usage.Compute();
+                _usageAt = now;
+            }
+
+            lock (_lock)
+            {
+                _sessions = sessions;
+                if (report != null) _usageReport = report;
+                if (_selectedId == null || sessions.All(s => s.Id != _selectedId)) _selectedId = sessions.FirstOrDefault()?.Id;
+                _refreshError = null;
+            }
         }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            lock (_lock) _refreshError = ex.Message;
+        }
+        Interlocked.Increment(ref _version);
     }
 
     private Key OnKey(ConsoleKeyInfo info)
     {
-        var index = _sessions.ToList().FindIndex(s => s.Id == _selectedId);
+        IReadOnlyList<SessionView> sessions;
+        int index;
+        lock (_lock)
+        {
+            sessions = _sessions;
+            index = sessions.ToList().FindIndex(s => s.Id == _selectedId);
+        }
         switch (info.Key)
         {
-            case ConsoleKey.UpArrow when _sessions.Count > 0:
-                _selectedId = _sessions[(Math.Max(index, 0) + _sessions.Count - 1) % _sessions.Count].Id;
+            case ConsoleKey.UpArrow when sessions.Count > 0:
+                lock (_lock) _selectedId = sessions[(Math.Max(index, 0) + sessions.Count - 1) % sessions.Count].Id;
                 return Key.None;
-            case ConsoleKey.DownArrow when _sessions.Count > 0:
-                _selectedId = _sessions[(index + 1) % _sessions.Count].Id;
+            case ConsoleKey.DownArrow when sessions.Count > 0:
+                lock (_lock) _selectedId = sessions[(index + 1) % sessions.Count].Id;
                 return Key.None;
             case ConsoleKey.Enter: return Key.Go;
             case ConsoleKey.Escape: return Key.Quit;
@@ -146,22 +200,34 @@ public sealed class DashboardCommand : Command
 
     private IRenderable Render()
     {
+        IReadOnlyList<SessionView> sessions;
+        UsageReport? usageReport;
+        string? selectedId, error;
+        lock (_lock)
+        {
+            sessions = _sessions;
+            usageReport = _usageReport;
+            selectedId = _selectedId;
+            error = _refreshError;
+        }
+
         var width = Math.Max(60, Console.WindowWidth);
-        var questionWidth = Math.Clamp(width - 100, 16, 70);
+        var questionWidth = SessionTable.QuestionWidthFor(width);
 
         var header = new Markup(
             $"[bold]Sémaphore[/]  [grey]{_time.GetLocalNow():HH:mm}[/]   " +
-            (_usageReport is null ? "[grey]usage : -[/]" : DetailRenderer.UsageLine(_usageReport)) +
+            (usageReport is null ? "[grey]usage : -[/]" : DetailRenderer.UsageLine(usageReport)) +
             "  [grey](tokens hors cache lu)[/]");
 
         var lines = new List<IRenderable>
         {
             header,
-            SessionTable.Build(_sessions, _selectedId, questionWidth)
+            SessionTable.Build(sessions, selectedId, questionWidth)
         };
 
-        foreach (var waiting in _sessions.Where(s => s.State == SessionState.WaitingInput))
+        foreach (var waiting in sessions.Where(s => s.State == SessionState.WaitingInput))
             lines.Add(new Markup($"[yellow]◆ {Fmt.Safe(waiting.Name)} attend une réponse[/]  [grey]({waiting.Id}, touche s pour répondre)[/]"));
+        if (error != null) lines.Add(new Markup($"[yellow]⚠ Rafraîchissement impossible (dernier état conservé) : {Fmt.Safe(error, 120)}[/]"));
         if (_catalog.Warning is { } warning) lines.Add(new Markup($"[yellow]⚠ {Fmt.Safe(warning)}[/]"));
 
         lines.Add(new Markup("[grey]↑↓ choisir  ⏎ basculer  n nouvelle  v détail  c /compact  x /clear  a agents  s envoyer  q quitter[/]"));
@@ -170,7 +236,10 @@ public sealed class DashboardCommand : Command
 
     // ---- actions hors Live -----------------------------------------------------------------------------------------
 
-    private SessionView? Selected() => _sessions.FirstOrDefault(s => s.Id == _selectedId);
+    private SessionView? Selected()
+    {
+        lock (_lock) return _sessions.FirstOrDefault(s => s.Id == _selectedId);
+    }
 
     private void HandleAction(Key key)
     {
@@ -202,19 +271,24 @@ public sealed class DashboardCommand : Command
                     Pause();
                     break;
                 case Key.Send:
-                    Prompt(session!, "Message à envoyer", text => _actions.Send(session!, text));
+                    Prompt(session!, "Message à envoyer", text =>
+                    {
+                        if (WaitingGuard.Confirm(session!, yes: false)) _actions.Send(session!, text, allowWaiting: true);
+                    });
                     break;
                 case Key.Compact:
                     var instructions = AnsiConsole.Prompt(
                         new TextPrompt<string>($"/compact [bold]{Markup.Escape(session!.Name)}[/] : instructions (vide = aucune)").AllowEmpty());
-                    _actions.Compact(session, instructions);
+                    if (!WaitingGuard.Confirm(session, yes: false)) break;
+                    _actions.Compact(session, instructions, allowWaiting: true);
                     AnsiConsole.MarkupLine("[green]✓[/] /compact envoyé.");
                     Thread.Sleep(600);
                     break;
                 case Key.Clear:
                     if (AnsiConsole.Confirm($"Effacer le contexte de [bold]{Markup.Escape(session!.Name)}[/] (/clear) ?", defaultValue: false))
                     {
-                        _actions.Clear(session);
+                        if (!WaitingGuard.Confirm(session, yes: false)) break;
+                        _actions.Clear(session, allowWaiting: true);
                         AnsiConsole.MarkupLine("[green]✓[/] /clear envoyé.");
                         Thread.Sleep(600);
                     }
@@ -229,7 +303,6 @@ public sealed class DashboardCommand : Command
         {
             Pause($"[red]✗ {Fmt.Safe(ex.Message)}[/]");
         }
-        Reload(force: false);
     }
 
     private void Prompt(SessionView session, string label, Action<string> send)

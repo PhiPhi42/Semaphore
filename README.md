@@ -48,6 +48,6 @@ Commandes (`<s>` = id court, préfixe de sessionId, nom de fenêtre ou partie du
 | `sem usage` | tokens sur 5 h / aujourd'hui / 7 jours par modèle (valeurs absolues, pas d'API de quota) |
 | `sem new <projet\|chemin> [-n] [-m] [--model] [--effort] [--agent] [--permission-mode] [--worktree] [--from <s>] [--bg]` | nouvelle session dans une fenêtre tmux |
 | `sem go <s>` | bascule (`switch-client` dans tmux, sinon `attach`) ; rouvre une session hors tmux (`claude attach` / `claude --resume`) |
-| `sem send <s> "texte"`, `sem compact <s> [instructions]`, `sem clear <s> [--yes]` | écrit dans la session via `tmux send-keys` (session dans tmux uniquement) |
+| `sem send <s> "texte"`, `sem compact <s> [instructions]`, `sem clear <s> [--yes]` | écrit dans la session via `tmux send-keys` (session dans tmux uniquement ; refusé si le panneau a changé ; `--yes` pour confirmer quand la session attend une réponse) |
 
 Variables : `SEM_TMUX_SESSION` (défaut `sem`), `SEM_PROJECTS` (défaut `~/Projects`), `SEM_CONTEXT_MAX` / `SEM_CONTEXT_MAX_1M` (tailles de contexte, 200 000 / 1 000 000). L'index d'usage est mis en cache dans `~/.cache/semaphore/`.

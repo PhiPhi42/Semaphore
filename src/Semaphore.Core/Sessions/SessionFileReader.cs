@@ -52,7 +52,9 @@ public sealed class SessionFileReader
             TranscriptParser.GetString(root, "kind"),
             TranscriptParser.GetString(root, "status"),
             FromMillis(TranscriptParser.GetLong(root, "startedAt")),
-            FromMillis(TranscriptParser.GetLong(root, "updatedAt")));
+            FromMillis(TranscriptParser.GetLong(root, "updatedAt")),
+            TranscriptParser.GetString(root, "procStart"),
+            TranscriptParser.GetString(root, "jobId"));
     }
 
     private static DateTimeOffset? FromMillis(long ms) => ms > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null;
@@ -89,23 +91,24 @@ public sealed class AgentsClient
         if (claude is null)
         {
             LastError = "claude introuvable dans le PATH.";
-            return _cached = [];
+            return _cached;
         }
         var result = _runner.Run(claude, ["agents", "--json"], timeout: TimeSpan.FromSeconds(15));
         if (!result.Success)
         {
             LastError = $"claude agents a échoué : {result.StdErr.Trim()}";
-            return _cached = [];
+            return _cached; // on garde le dernier bon résultat
         }
         try
         {
+            var parsed = ParseAgents(result.StdOut);
             LastError = null;
-            return _cached = ParseAgents(result.StdOut);
+            return _cached = parsed;
         }
         catch (JsonException ex)
         {
             LastError = $"Réponse de claude agents illisible : {ex.Message}";
-            return _cached = [];
+            return _cached;
         }
     }
 

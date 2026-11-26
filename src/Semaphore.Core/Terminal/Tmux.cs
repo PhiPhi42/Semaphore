@@ -2,7 +2,9 @@ namespace Semaphore.Core.Terminal;
 
 using Semaphore.Core.Processes;
 
-public sealed record TmuxPane(string Session, int WindowIndex, string WindowName, string PaneId, int PanePid)
+public sealed record TmuxPane(
+    string Session, int WindowIndex, string WindowName, string PaneId, int PanePid,
+    string? CurrentCommand = null, bool InMode = false)
 {
     /// <summary>Cible de fenêtre au format tmux (<c>session:index</c>).</summary>
     public string WindowTarget => $"{Session}:{WindowIndex}";
@@ -21,8 +23,11 @@ public interface ITmux
     /// <summary>Crée une fenêtre (et la session si besoin) sans la sélectionner ; renvoie sa cible <c>session:index</c>.</summary>
     string CreateWindow(string session, string windowName, string workingDirectory, IReadOnlyList<string> command);
 
-    /// <summary>Tape <paramref name="text"/> littéralement dans le panneau puis valide avec Entrée.</summary>
-    void SendLine(string paneId, string text);
+    /// <summary>
+    /// Tape <paramref name="text"/> littéralement dans le panneau puis valide avec Entrée. Les caractères de contrôle sont retirés.
+    /// Avec <paramref name="clearInputFirst"/>, vide d'abord la ligne de saisie (fin de ligne puis effacement jusqu'au début).
+    /// </summary>
+    void SendLine(string paneId, string text, bool clearInputFirst = false);
 
     /// <summary>Vrai si le processus courant tourne déjà dans un client tmux.</summary>
     bool InsideTmux { get; }
@@ -33,7 +38,7 @@ public interface ITmux
 
 public sealed class Tmux : ITmux
 {
-    private const string ListFormat = "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{window_name}";
+    private const string ListFormat = "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{pane_in_mode}\t#{pane_current_command}\t#{window_name}";
     private const string TargetFormat = "#{session_name}:#{window_index}";
 
     private readonly IProcessRunner _runner;
@@ -66,9 +71,12 @@ public sealed class Tmux : ITmux
         var panes = new List<TmuxPane>();
         foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
-            var parts = line.TrimEnd('\r').Split('\t', 5);
+            var parts = line.TrimEnd('\r').Split('\t', 7);
             if (parts.Length < 5 || !int.TryParse(parts[1], out var index) || !int.TryParse(parts[2], out var pid)) continue;
-            panes.Add(new TmuxPane(parts[0], index, parts[4], parts[3], pid));
+            if (parts.Length >= 7) // session, index, pid, pane_id, in_mode, commande, nom de fenêtre
+                panes.Add(new TmuxPane(parts[0], index, parts[6], parts[3], pid, parts[5], parts[4] == "1"));
+            else // ancien format : session, index, pid, pane_id, nom de fenêtre
+                panes.Add(new TmuxPane(parts[0], index, parts[4], parts[3], pid));
         }
         return panes;
     }
@@ -84,17 +92,31 @@ public sealed class Tmux : ITmux
         else
             args.AddRange(["new-session", "-d", "-s", session]);
         args.AddRange(["-n", windowName, "-c", workingDirectory, "-P", "-F", TargetFormat, "--"]);
-        args.AddRange(command); // argv direct (tmux >= 3.0) : aucun passage par un shell
+        // tmux n'exécute en argv direct qu'à partir de deux éléments ; un seul passerait par un shell : on le force avec « env ».
+        if (command.Count == 1) args.Add("env");
+        args.AddRange(command);
 
         var result = _runner.Run(Binary, args);
         if (!result.Success)
             throw new SemException($"tmux n'a pas pu créer la fenêtre : {FirstLine(result.StdErr)}");
-        return result.StdOut.Trim();
+        var target = result.StdOut.Trim();
+        KeepWindowOnFailure(target);
+        return target;
     }
 
-    public void SendLine(string paneId, string text)
+    /// <summary>La fenêtre reste affichée si claude s'arrête en erreur (« failed » : tmux ≥ 3.3, sinon « on »).</summary>
+    private void KeepWindowOnFailure(string target)
     {
-        var single = text.Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ');
+        if (!_runner.Run(Binary, ["set-option", "-w", "-t", target, "remain-on-exit", "failed"]).Success)
+            _runner.Run(Binary, ["set-option", "-w", "-t", target, "remain-on-exit", "on"]);
+    }
+
+    public void SendLine(string paneId, string text, bool clearInputFirst = false)
+    {
+        var single = TextSanitizer.StripControl(text.Replace("\r\n", " ")).Trim();
+        if (single.Length == 0) throw new SemException("Le message est vide.");
+        if (clearInputFirst)
+            Check(_runner.Run(Binary, ["send-keys", "-t", paneId, "C-e", "C-u"]), "l'effacement de la saisie");
         Check(_runner.Run(Binary, ["send-keys", "-t", paneId, "-l", "--", single]), "l'envoi du texte");
         Thread.Sleep(150); // laisse la TUI absorber le texte avant la validation
         Check(_runner.Run(Binary, ["send-keys", "-t", paneId, "Enter"]), "l'envoi d'Entrée");
@@ -109,7 +131,7 @@ public sealed class Tmux : ITmux
         }
         var session = windowTarget[..windowTarget.LastIndexOf(':')];
         Check(_runner.Run(Binary, ["select-window", "-t", windowTarget]), "la sélection de la fenêtre");
-        _runner.RunInteractive(Binary, ["attach-session", "-t", session]);
+        _runner.RunInteractive(Binary, ["attach-session", "-t", "=" + session]); // « = » : nom exact
     }
 
     private static void Check(ProcessResult result, string what)

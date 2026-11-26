@@ -18,7 +18,9 @@ public sealed record SessionFile(
     string? Kind,
     string? Status,
     DateTimeOffset? StartedAt,
-    DateTimeOffset? UpdatedAt);
+    DateTimeOffset? UpdatedAt,
+    string? ProcStart = null,
+    string? JobId = null);
 
 /// <summary>Entrée de <c>claude agents --json</c>.</summary>
 public sealed record AgentEntry(
@@ -38,6 +40,13 @@ public sealed record SessionView
     public required string Id { get; init; }
 
     public required string SessionId { get; init; }
+
+    /// <summary>Identifiant de job claude (celui de <c>claude agents</c>, attendu par <c>claude attach</c>), s'il est connu.</summary>
+    public string? JobId { get; init; }
+
+    /// <summary>Date de démarrage du processus telle qu'écrite dans le fichier de session (détecte un pid réutilisé).</summary>
+    public string? ProcStart { get; init; }
+
     public required string Name { get; init; }
     public string? Cwd { get; init; }
     public string? Kind { get; init; }

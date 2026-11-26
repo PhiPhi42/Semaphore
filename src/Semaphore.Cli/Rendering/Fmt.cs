@@ -28,7 +28,8 @@ public static class Fmt
     public static string Truncate(string? text, int max)
     {
         if (string.IsNullOrWhiteSpace(text)) return "";
-        var single = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        // Les caractères de contrôle (ESC, OSC…) d'un texte venant d'une transcription ne doivent jamais atteindre le terminal.
+        var single = string.Join(' ', TextSanitizer.StripControl(text).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         return single.Length <= max ? single : single[..Math.Max(0, max - 1)] + "…";
     }
 
@@ -59,7 +60,7 @@ public static class Fmt
     };
 
     public static string Place(SessionView s) => s.TmuxTarget is { } t
-        ? $"[blue]{Markup.Escape(t)}[/]"
+        ? $"[blue]{Safe(t)}[/]"
         : "[grey]hors tmux[/]";
 
     public static string Agents(SessionView s) => s.AgentsTotal == 0

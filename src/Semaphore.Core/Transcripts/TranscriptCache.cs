@@ -21,7 +21,15 @@ public sealed class TranscriptCache
         if (info.Length == state.Length && info.LastWriteTimeUtc == state.LastWriteUtc) return state;
 
         if (info.Length < state.Offset) state.Reset(); // fichier réécrit
-        state.Offset = JsonlTail.Read(path, state.Offset, line => TranscriptParser.Apply(state, line));
+        try
+        {
+            state.Offset = JsonlTail.Read(path, state.Offset, line => TranscriptParser.Apply(state, line));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            state.Reset(); // pas de compteurs partiels : le prochain appel relit tout le fichier
+            throw;
+        }
         state.Length = info.Length;
         state.LastWriteUtc = info.LastWriteTimeUtc;
         return state;

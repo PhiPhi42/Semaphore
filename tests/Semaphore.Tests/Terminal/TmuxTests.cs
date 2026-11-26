@@ -58,7 +58,7 @@ public class TmuxTests
         var call = Assert.Single(_runner.Calls);
         Assert.Equal(Bin, call.FileName);
         Assert.Equal(
-            ["list-panes", "-a", "-F", "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{window_name}"],
+            ["list-panes", "-a", "-F", "#{session_name}\t#{window_index}\t#{pane_pid}\t#{pane_id}\t#{pane_in_mode}\t#{pane_current_command}\t#{window_name}"],
             call.Args);
     }
 
@@ -92,7 +92,7 @@ public class TmuxTests
             "sem\tx\t100\t%2\tindex-invalide",
             "sem\t3\ty\t%3\tpid-invalide",
             "",
-            "sem\t4\t400\t%4\tnom\tavec\ttabulations");
+            "sem\t4\t400\t%4\t0\tzsh\tnom\tavec\ttabulations");
 
         var panes = Tmux.ParsePanes(output);
 
@@ -121,7 +121,8 @@ public class TmuxTests
             ["/usr/local/bin/claude", "--model", "opus", "--", "-x"]);
 
         Assert.Equal("sem:5", target);
-        Assert.Equal(2, _runner.Calls.Count);
+        Assert.Equal(3, _runner.Calls.Count); // has-session, new-window, set-option remain-on-exit
+        Assert.Equal(["set-option", "-w", "-t", "sem:5", "remain-on-exit", "failed"], _runner.Calls[2].Args);
         Assert.Equal(
             ["new-window", "-d", "-t", "sem:", "-n", "quorum", "-c", "/Users/p/Projects/quorum", "-P", "-F", Format, "--",
              "/usr/local/bin/claude", "--model", "opus", "--", "-x"],
@@ -235,7 +236,7 @@ public class TmuxTests
         Assert.Equal(["select-window", "-t", "sem:3"], _runner.Calls.Single().Args);
         var attach = Assert.Single(_runner.InteractiveCalls);
         Assert.Equal(Bin, attach.FileName);
-        Assert.Equal(["attach-session", "-t", "sem"], attach.Args);
+        Assert.Equal(["attach-session", "-t", "=sem"], attach.Args);
     }
 
     [Fact]
@@ -290,7 +291,7 @@ public class ProcessTreeTests
         var runner = new FakeRunner { Handler = _ => new ProcessResult(0, "1 0\n2 1\n", "") };
         var tree = new PsProcessTable(runner).Snapshot();
 
-        Assert.Equal(["-A", "-o", "pid=,ppid="], runner.Calls.Single().Args);
+        Assert.Equal(["LC_ALL=C", "ps", "-A", "-o", "pid=,ppid=,lstart=,comm="], runner.Calls.Single().Args); // LC_ALL=C : dates en anglais
         Assert.True(tree.Exists(2));
 
         runner.Handler = _ => new ProcessResult(1, "", "erreur");

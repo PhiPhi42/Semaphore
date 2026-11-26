@@ -1,13 +1,28 @@
+using System.Globalization;
+
 namespace Semaphore.Core.Processes;
+
+/// <summary>Informations complémentaires d'un processus (ps lstart / comm), quand elles sont disponibles.</summary>
+public sealed record ProcInfo(string? Start, string? Comm);
 
 /// <summary>Instantané de l'arbre des processus (pid → ppid).</summary>
 public sealed class ProcessTree
 {
-    private readonly Dictionary<int, int> _parents;
+    private static readonly TimeSpan StartTolerance = TimeSpan.FromSeconds(2);
+    private const string StartFormat = "ddd MMM d HH:mm:ss yyyy";
 
-    public ProcessTree(Dictionary<int, int> parents) => _parents = parents;
+    private readonly Dictionary<int, int> _parents;
+    private readonly Dictionary<int, ProcInfo> _info;
+
+    public ProcessTree(Dictionary<int, int> parents, Dictionary<int, ProcInfo>? info = null)
+    {
+        _parents = parents;
+        _info = info ?? new Dictionary<int, ProcInfo>();
+    }
 
     public bool Exists(int pid) => _parents.ContainsKey(pid);
+
+    public ProcInfo? InfoOf(int pid) => _info.GetValueOrDefault(pid);
 
     /// <summary>Le processus lui-même puis ses ancêtres, jusqu'à la racine.</summary>
     public IEnumerable<int> SelfAndAncestors(int pid)
@@ -21,17 +36,45 @@ public sealed class ProcessTree
         }
     }
 
-    /// <summary>Analyse la sortie de <c>ps -A -o pid=,ppid=</c>.</summary>
+    /// <summary>
+    /// Vrai si le processus <paramref name="pid"/> a bien démarré à l'instant <paramref name="procStart"/> (champ <c>procStart</c>
+    /// du fichier de session). Protège d'un pid réutilisé par un autre processus. Vrai aussi quand l'une des deux dates est
+    /// inconnue ou illisible (on ne peut pas conclure). Le fichier de session peut être en UTC : les deux lectures sont admises.
+    /// </summary>
+    public bool StartMatches(int pid, string? procStart)
+    {
+        var psStart = InfoOf(pid)?.Start;
+        if (string.IsNullOrWhiteSpace(procStart) || string.IsNullOrWhiteSpace(psStart)) return true;
+        if (!TryParseStart(psStart, out var actual) || !TryParseStart(procStart, out var expected)) return true;
+
+        var actualLocal = DateTime.SpecifyKind(actual, DateTimeKind.Local).ToUniversalTime();
+        var asLocal = DateTime.SpecifyKind(expected, DateTimeKind.Local).ToUniversalTime();
+        var asUtc = DateTime.SpecifyKind(expected, DateTimeKind.Utc);
+        return (actualLocal - asLocal).Duration() <= StartTolerance || (actualLocal - asUtc).Duration() <= StartTolerance;
+    }
+
+    private static bool TryParseStart(string text, out DateTime value)
+    {
+        var normalized = string.Join(' ', text.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        return DateTime.TryParseExact(normalized, StartFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out value);
+    }
+
+    /// <summary>Analyse la sortie de <c>ps -A -o pid=,ppid=[,lstart=,comm=]</c>.</summary>
     public static ProcessTree Parse(string psOutput)
     {
         var map = new Dictionary<int, int>();
+        var info = new Dictionary<int, ProcInfo>();
         foreach (var line in psOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (parts.Length >= 2 && int.TryParse(parts[0], out var pid) && int.TryParse(parts[1], out var ppid))
-                map[pid] = ppid;
+            if (parts.Length < 2 || !int.TryParse(parts[0], out var pid) || !int.TryParse(parts[1], out var ppid)) continue;
+            map[pid] = ppid;
+
+            // pid ppid ddd MMM d HH:mm:ss yyyy comm... : lstart occupe 5 mots
+            if (parts.Length >= 7 && parts[2].Length == 3 && parts[2].All(char.IsAsciiLetter))
+                info[pid] = new ProcInfo(string.Join(' ', parts[2..7]), parts.Length > 7 ? string.Join(' ', parts[7..]) : null);
         }
-        return new ProcessTree(map);
+        return new ProcessTree(map, info);
     }
 }
 
@@ -48,7 +91,8 @@ public sealed class PsProcessTable : IProcessTable
 
     public ProcessTree Snapshot()
     {
-        var result = _runner.Run("ps", ["-A", "-o", "pid=,ppid="]);
+        // LC_ALL=C : dates lstart en anglais, quelle que soit la langue du système.
+        var result = _runner.Run("env", ["LC_ALL=C", "ps", "-A", "-o", "pid=,ppid=,lstart=,comm="]);
         return result.Success ? ProcessTree.Parse(result.StdOut) : new ProcessTree(new Dictionary<int, int>());
     }
 }
