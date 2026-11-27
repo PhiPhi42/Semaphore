@@ -141,14 +141,15 @@ public class HostRobustnessTests
     [Fact]
     public void Un_client_qui_ne_lit_plus_est_deconnecte_sans_gener_la_session_ni_les_autres_clients()
     {
-        using var harness = new HostHarness(configure: o => o with { MaxQueuedBytes = 32 * 1024, SendTimeout = TimeSpan.FromSeconds(60) });
+        // Seuil de 256 Ko : assez bas pour couper le client qui ne lit plus, assez haut pour ne pas couper le second client (attaché en pleine inondation, sous ConPTY).
+        using var harness = new HostHarness(configure: o => o with { MaxQueuedBytes = 256 * 1024, SendTimeout = TimeSpan.FromSeconds(60) });
         var target = harness.Backend.Create(harness.Spec("inonde"));
         var id = harness.Backend.List().Single().Id;
         using var slow = harness.Client.Open(autoStart: false);
         slow.Send(new HostRequest { Op = HostOps.Attach, Target = target });
         Assert.True(slow.ReadResponse().Ok); // puis il ne lit plus rien
 
-        harness.Backend.WriteLine(id, "flood 8000"); // ~800 Ko de sortie : bien au-delà du seuil et des tampons de la socket
+        harness.Backend.WriteLine(id, "flood 16000"); // ~1,6 Mo de sortie : bien au-delà du seuil (256 Ko) et des tampons de la socket
         TextCollector.Eventually(() => !harness.Client.Call(new HostRequest { Op = HostOps.List }).Sessions!.Single().Attached, "client lent détaché");
 
         // La session et les autres clients n'ont rien vu : un autre terminal s'attache et dialogue normalement.
