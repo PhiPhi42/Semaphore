@@ -396,7 +396,7 @@ public class Lot0100Tests
     }
 
     [Fact]
-    public void Le_rendu_n_attend_jamais_un_calcul_d_usage_en_cours()
+    public async Task Le_rendu_n_attend_jamais_un_calcul_d_usage_en_cours()
     {
         using var release = new ManualResetEventSlim(false);
         using var entered = new ManualResetEventSlim(false);
@@ -410,12 +410,12 @@ public class Lot0100Tests
         Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "le calcul a commencé");
 
         var rendering = Task.Run(() => panel.Render(Info(), "sem:1", 140, usage: true));
-        var finished = rendering.Wait(TimeSpan.FromSeconds(5));
+        var finished = await Task.WhenAny(rendering, Task.Delay(TimeSpan.FromSeconds(5))) == rendering;
         release.Set();
 
         Assert.True(finished, "le rendu (sous le verrou de la surface) ne doit jamais attendre le calcul de l'usage");
-        Assert.Equal(AttachPanelLayout.UsageRows, rendering.Result.Count);
-        Assert.NotNull(collecting.Result.Usage);
+        Assert.Equal(AttachPanelLayout.UsageRows, (await rendering).Count);
+        Assert.NotNull((await collecting).Usage);
     }
 
     [Fact]
