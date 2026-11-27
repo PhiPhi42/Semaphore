@@ -15,10 +15,16 @@ public class Lot0102Tests
         internal uint? Mode = initial;
         internal readonly List<uint> Writes = [];
 
+        internal bool FailWrites;
+        internal readonly List<string> Events = [];
+
         internal VtInputMode Vt => new(() => Mode, mode =>
         {
+            Events.Add("write");
+            if (FailWrites) return false;
             Writes.Add(mode);
             Mode = mode;
+            return true;
         });
     }
 
@@ -64,10 +70,86 @@ public class Lot0102Tests
     }
 
     [Fact]
+    public void La_portee_est_enregistree_avant_le_changement_de_mode()
+    {
+        var console = new FakeConsoleMode(0x1F7);
+
+        var scope = console.Vt.Enter(_ => console.Events.Add("registered"));
+
+        Assert.Equal(["registered", "write"], console.Events); // Ctrl+C juste après le changement peut déjà restituer
+        Assert.True(scope.Applied);
+    }
+
+    [Fact]
+    public void Si_le_changement_de_mode_echoue_rien_n_est_applique_ni_restitue_et_la_souris_ne_doit_pas_etre_activee()
+    {
+        var console = new FakeConsoleMode(0x1F7) { FailWrites = true };
+
+        var scope = console.Vt.Enter();
+        scope.Dispose();
+
+        Assert.False(scope.Applied);
+        Assert.Equal(["write"], console.Events); // une seule tentative, aucune restitution
+        Assert.Equal(0x1F7u, console.Mode);
+    }
+
+    [Fact]
     public void Hors_Windows_il_n_y_a_pas_de_mode_a_changer()
     {
         if (OperatingSystem.IsWindows()) Assert.NotNull(VtInputMode.ForConsole());
         else Assert.Null(VtInputMode.ForConsole());
+    }
+
+    // ---- sortie de la boucle : souris coupée, entrée vidée, puis mode restitué ----
+
+    [Fact]
+    public void A_la_sortie_la_souris_est_coupee_l_entree_videe_puis_seulement_le_mode_restitue()
+    {
+        var events = new List<string>();
+        var pending = new Queue<string>(["relâchement du clic", "molette", "molette"]);
+
+        InputShutdown.Run(
+            disableMouse: () => events.Add("souris coupée"),
+            available: () => pending.Count > 0,
+            discard: () => events.Add("jeté : " + pending.Dequeue()),
+            restoreMode: () => events.Add("mode restitué"),
+            window: TimeSpan.FromMilliseconds(50),
+            sleep: _ => { });
+
+        Assert.Equal("souris coupée", events[0]);
+        Assert.Equal("mode restitué", events[^1]);
+        Assert.Equal(3, events.Count(e => e.StartsWith("jeté", StringComparison.Ordinal)));
+        Assert.Empty(pending); // rien ne reste pour l'invite ou la session qui suit
+    }
+
+    [Fact]
+    public void Une_touche_qui_arrive_pendant_la_fenetre_de_vidage_est_jetee_aussi()
+    {
+        var pending = new Queue<string>();
+        var sleeps = 0;
+        var discarded = 0;
+
+        InputShutdown.Run(() => { }, () => pending.Count > 0, () =>
+        {
+            pending.Dequeue();
+            discarded++;
+        }, () => { }, TimeSpan.FromMilliseconds(50), _ =>
+        {
+            if (++sleeps == 3) pending.Enqueue("relâchement en retard");
+        });
+
+        Assert.Equal(1, discarded);
+        Assert.Equal(10, sleeps); // 50 ms par pas de 5 ms
+    }
+
+    [Fact]
+    public void Sans_fenetre_pas_de_vidage_ni_d_attente()
+    {
+        var order = new List<string>();
+
+        InputShutdown.Run(() => order.Add("souris"), () => true, () => order.Add("jeté"), () => order.Add("mode"), TimeSpan.Zero, _ => order.Add("attente"));
+
+        Assert.Equal(["souris", "mode"], order);
     }
 
     // ---- séquences VT -> touches ----
@@ -151,6 +233,9 @@ public class Lot0102Tests
     [InlineData("\u001b[1;2;3A")]
     [InlineData("\u001bOZ")]
     [InlineData("\u001bx")]
+    [InlineData("\u001b[12;5R")]   // réponse de position du curseur (CPR), pas F3
+    [InlineData("\u001b[24;80R")]
+    [InlineData("\u001b[2;5A")]    // une lettre finale n'a de sens qu'avec le paramètre 1
     public void Le_reste_n_est_pas_une_touche(string sequence) => Assert.False(KeySequence.TryDecode(sequence, out _));
 
     // ---- assemblage ----
@@ -219,6 +304,54 @@ public class Lot0102Tests
         Assert.Equal('q', letter!.Value.Key!.Value.KeyChar);
         Assert.Equal(ConsoleKey.Escape, escape!.Value.Key!.Value.Key);
         Assert.Equal('?', question!.Value.Key!.Value.KeyChar);
+    }
+
+    [Theory]
+    [InlineData('A', ConsoleKey.F1)]
+    [InlineData('B', ConsoleKey.F2)]
+    [InlineData('E', ConsoleKey.F5)]
+    public void Les_touches_de_fonction_de_la_console_Linux_ne_sont_pas_coupees_au_second_crochet(char final, ConsoleKey expected)
+    {
+        var assembler = Feed(Esc + "[[" + final + "q", out var queue);
+
+        var function = assembler.Read();
+
+        Assert.Equal(expected, function!.Value.Key!.Value.Key); // « A » n'est jamais lu comme la touche Agents
+        Assert.Single(queue);
+        Assert.Equal('q', assembler.Read()!.Value.Key!.Value.KeyChar);
+    }
+
+    [Fact]
+    public void Une_reponse_de_position_du_curseur_est_ignoree_et_ne_devient_pas_F3()
+    {
+        var assembler = Feed(Esc + "[12;5R" + "q", out _);
+
+        Assert.Null(assembler.Read());
+        Assert.Equal('q', assembler.Read()!.Value.Key!.Value.KeyChar);
+    }
+
+    [Fact]
+    public void Alt_lettre_est_ignore_proprement()
+    {
+        var assembler = Feed(Esc + "x" + "q", out _);
+
+        Assert.Null(assembler.Read());
+        Assert.Equal('q', assembler.Read()!.Value.Key!.Value.KeyChar);
+    }
+
+    [Fact]
+    public void Une_sequence_arrivee_en_plusieurs_morceaux_est_assemblee_apres_une_courte_attente()
+    {
+        var queue = new Queue<ConsoleKeyInfo>([new ConsoleKeyInfo('\u001b', ConsoleKey.Escape, false, false, false)]);
+        var later = new Queue<char>(['[', 'B']); // chaque morceau n'arrive qu'après une attente
+        var assembler = new InputAssembler(() => queue.Count > 0, () => queue.Dequeue(), _ =>
+        {
+            if (later.Count > 0) queue.Enqueue(new ConsoleKeyInfo(later.Dequeue(), ConsoleKey.NoName, false, false, false));
+        });
+
+        var key = assembler.Read();
+
+        Assert.Equal(ConsoleKey.DownArrow, key!.Value.Key!.Value.Key);
     }
 
     [Fact]

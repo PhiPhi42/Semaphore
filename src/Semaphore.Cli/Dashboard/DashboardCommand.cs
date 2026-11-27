@@ -45,7 +45,7 @@ public sealed class DashboardCommand : Command<DashboardSettings>
     private string? _refreshError;
     // Windows : entrée console en VT input pendant l'affichage (sinon la souris ne fonctionne pas) ; null ailleurs. Le scope en cours est restitué sur sortie anormale.
     private readonly VtInputMode? _vtInput = VtInputMode.ForConsole();
-    private IDisposable? _vtScope;
+    private VtInputScope? _vtScope;
     private string? _hostNotice;  // hôte d'une autre version encore actif (backend natif)
     private string? _exitMessage; // message affiché dans le shell après la sortie
     private int _version;
@@ -315,8 +315,10 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         {
             // Suivi souris (clics, molette) pendant l'affichage seulement : désactivé pendant les invites et à la sortie.
             // Retour à la ligne automatique coupé : une ligne pleine largeur ne fait jamais défiler l'écran.
-            _vtScope = _vtInput?.Enter();
-            Console.Out.Write(MouseDecoder.Enable + FrameDiffer.DisableWrap);
+            // La portée est enregistrée avant le changement de mode (Ctrl+C aussitôt après le restituerait). Sous Windows, sans VT input les clics ne seraient pas lus :
+            // la souris n'est pas activée si le changement de mode a échoué.
+            var vt = _vtInput?.Enter(scope => _vtScope = scope);
+            Console.Out.Write((vt is null or { Applied: true } ? MouseDecoder.Enable : "") + FrameDiffer.DisableWrap);
             // Pas de Spectre Live : il réécrit tout l'écran à chaque rafraîchissement, ce qui sature une console lente (Windows Terminal). L'image est
             // rendue hors écran (rognée en bas à la hauteur du terminal) puis seules les lignes modifiées sont écrites, en un seul appel.
             var offscreen = new OffscreenRenderer(AnsiConsole.Console);
@@ -338,11 +340,26 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         }
         finally
         {
-            // Mode d'entrée d'origine rétabli avant toute invite (elles lisent le clavier), puis :
-            // souris coupée, retour à la ligne rétabli, curseur sous l'image : les invites qui n'effacent pas l'écran (envoi, confirmation, pause…)
+            // Souris coupée, entrée vidée, mode d'entrée d'origine rétabli (avant toute invite : elles lisent le clavier), puis retour à la ligne rétabli et
+            // curseur sous l'image : les invites qui n'effacent pas l'écran (envoi, confirmation, pause…)
             // s'impriment sous le tableau, pas dessus.
-            Interlocked.Exchange(ref _vtScope, null)?.Dispose();
-            Console.Out.Write(MouseDecoder.Disable);
+            var vtScope = Interlocked.Exchange(ref _vtScope, null);
+            InputShutdown.Run(
+                disableMouse: () => Console.Out.Write(MouseDecoder.Disable),
+                available: () =>
+                {
+                    try
+                    {
+                        return Console.KeyAvailable;
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        return false; // entrée redirigée
+                    }
+                },
+                discard: () => Console.ReadKey(intercept: true),
+                restoreMode: () => vtScope?.Dispose(),
+                window: vtScope is { Applied: true } ? TimeSpan.FromMilliseconds(50) : TimeSpan.Zero); // ordre : souris coupée, entrée vidée, puis mode restitué
             Stdout.Write(Encoding.UTF8.GetBytes(differ.Exit()));
             Stdout.Flush();
             stop.Cancel();

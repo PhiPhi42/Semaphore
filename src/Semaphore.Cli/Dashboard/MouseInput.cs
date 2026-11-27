@@ -80,8 +80,11 @@ public sealed class InputAssembler
         if (!_available()) return new InputEvent(first, null);
 
         var sequence = "\u001b";
-        while (_available() && sequence.Length < MaxSequence)
+        while (sequence.Length < MaxSequence)
         {
+            // Séquence incomplète : une courte attente par octet (elle peut arriver coupée) avant de renoncer.
+            for (var i = 0; i < 5 && !_available(); i++) _sleep(TimeSpan.FromMilliseconds(4));
+            if (!_available()) break;
             var c = _read().KeyChar;
             sequence += c;
             if (sequence.Length == 2)
@@ -90,6 +93,7 @@ public sealed class InputAssembler
                 break; // Alt+touche ou autre : pas une séquence connue
             }
             if (sequence[1] == 'O') break; // SS3 : un seul caractère final
+            if (sequence.Length == 3 && c == '[') continue; // « ESC [ [ A » (touches de fonction de la console Linux) : le second « [ » n'est pas l'octet final
             if (c is >= '@' and <= '~') break; // CSI : l'octet final (M/m pour la souris, A-D, ~…) termine la séquence, rien ne colle à la touche suivante
         }
         if (MouseDecoder.TryParse(sequence, out var mouse)) return new InputEvent(null, mouse);
@@ -133,6 +137,11 @@ public static class KeySequence
             return true;
         }
         if (sequence[1] != '[') return false;
+        if (sequence.Length == 4 && sequence[2] == '[' && final is >= 'A' and <= 'E') // console Linux : ESC [ [ A à E = F1 à F5
+        {
+            key = new ConsoleKeyInfo('\0', ConsoleKey.F1 + (final - 'A'), false, false, false);
+            return true;
+        }
 
         var parameters = sequence[2..^1];
         if (parameters.Any(c => c is not (>= '0' and <= '9') and not ';')) return false; // « ? », « < » : pas une touche (souris, réponses du terminal)
@@ -143,6 +152,8 @@ public static class KeySequence
         var mask = Math.Max(0, modifier - 1); // 1 Maj, 2 Alt, 4 Ctrl
 
         var shift = (mask & 1) != 0;
+        // Finales lettres (flèches, Home/End, F1-F4, Maj+Tab) : sans paramètre ou avec 1 seulement ; « ESC[12;5R » est une réponse de position du curseur (CPR), pas F3.
+        if (final != '~' && number != 1) return false;
         ConsoleKey? named;
         if (final == '~') named = TildeKey(number);
         else if (final == 'Z') (named, shift) = (ConsoleKey.Tab, true); // Maj+Tab
@@ -204,4 +215,27 @@ public static class MouseClick
 
     public static Outcome Decide(string? clickedId, string? selectedId) =>
         clickedId is null ? Outcome.Ignore : clickedId == selectedId ? Outcome.Open : Outcome.Select;
+}
+
+/// <summary>
+/// Sortie de la boucle du tableau de bord : souris coupée, puis entrée vidée (le relâchement du clic qui ouvre une session, ou une rafale de molette, arrive encore
+/// après la coupure et partirait en texte dans l'invite ou la session), PUIS seulement mode d'entrée de la console restitué.
+/// </summary>
+public static class InputShutdown
+{
+    private static readonly TimeSpan Step = TimeSpan.FromMilliseconds(5);
+
+    /// <param name="window">Durée pendant laquelle les touches qui arrivent encore sont jetées (0 : pas de vidage).</param>
+    public static void Run(Action disableMouse, Func<bool> available, Action discard, Action restoreMode, TimeSpan window, Action<TimeSpan>? sleep = null)
+    {
+        disableMouse();
+        sleep ??= Thread.Sleep;
+        for (var elapsed = TimeSpan.Zero; elapsed < window; elapsed += Step)
+        {
+            for (var i = 0; i < 1000 && available(); i++) discard();
+            sleep(Step);
+        }
+        if (window > TimeSpan.Zero) for (var i = 0; i < 1000 && available(); i++) discard();
+        restoreMode();
+    }
 }
