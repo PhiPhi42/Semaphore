@@ -106,7 +106,15 @@ public sealed class DashboardRenderer
                    panel.Mode == PanelMode.Side ? panel.Lines : 0, panel.Mode == PanelMode.Below ? panel.Lines : 0) <= height - 1;
     }
 
-    private static bool HasNeeds(SessionView? s) => s is { State: SessionState.WaitingInput, Needs: not null };
+    private static bool HasNeeds(SessionView? s) => AttentionText(s) != null;
+
+    /// <summary>Ce que la session sélectionnée attend : question à choix ou permission (avec le rappel de la touche r), sinon l'action attendue signalée par le démon.</summary>
+    internal static string? AttentionText(SessionView? s)
+    {
+        if (s is null) return null;
+        if (s.AttentionSummary is { } summary) return summary + (ReplyFlow.CanReply(s) ? "   (r : répondre)" : "");
+        return s is { State: SessionState.WaitingInput, Needs: not null } ? s.Needs : null;
+    }
 
     /// <summary>Nombre de lignes d'un rendu aéré pour ces sessions (en-tête, sections, tableaux, panneaux, pied de page).</summary>
     public static int RoomyLines(IReadOnlyList<SessionView> window, bool needsPanel, int statusLines, int footerKeyLines,
@@ -191,7 +199,7 @@ public sealed class DashboardRenderer
         if (needsPanel)
         {
             lines.Add(Blank());
-            lines.Add(new Panel(new Markup($"[yellow]{Fmt.Safe(selected!.Name, 30)}[/] attend : {Fmt.Safe(selected.Needs, width - 12 - Math.Min(30, selected.Name.Length))}"))
+            lines.Add(new Panel(new Markup($"[yellow]{Fmt.Safe(selected!.Name, 30)}[/] attend : {Fmt.Safe(AttentionText(selected), width - 12 - Math.Min(30, selected.Name.Length))}"))
                 .Header(" Demande en attente ").RoundedBorder().BorderColor(Color.Yellow).Expand());
         }
 
@@ -227,7 +235,7 @@ public sealed class DashboardRenderer
     {
         var footer = new List<IRenderable>(status);
         if (HasNeeds(selected))
-            footer.Add(new Markup($"[yellow]{Fmt.Safe($"▶ {selected!.Name} attend : {selected.Needs}", width - 1)}[/]"));
+            footer.Add(new Markup($"[yellow]{Fmt.Safe($"▶ {selected!.Name} attend : {AttentionText(selected)}", width - 1)}[/]"));
         footer.AddRange(HelpLines(width, height, v.Inner, v.ShowAll, v.All.Count - sessions.Count, v.ReturnShortcut).Select(k => (IRenderable)new Markup(k)));
 
         // Lignes disponibles : hauteur - en-tête - pied de page - 1 de marge ; le tableau y prend 1 ligne de titres + les sessions.
@@ -267,9 +275,9 @@ public sealed class DashboardRenderer
     private static List<IRenderable> StatusLines(DashboardView v, IReadOnlyList<SessionView> sessions, int width)
     {
         var lines = new List<IRenderable>();
-        var waiting = sessions.Where(s => s.State == SessionState.WaitingInput).Select(s => s.Name).ToList();
+        var waiting = sessions.Where(s => s.IsWaitingForAnswer).Select(s => s.Name).ToList();
         if (waiting.Count > 0)
-            lines.Add(new Markup($"[yellow]{Fmt.Safe("◆ " + string.Join(", ", waiting) + " : réponse attendue (s)", width - 1)}[/]"));
+            lines.Add(new Markup($"[yellow]{Fmt.Safe("◆ " + string.Join(", ", waiting) + " : réponse attendue (r répondre · s envoyer)", width - 1)}[/]"));
         if (v.Error != null)
             lines.Add(new Markup($"[yellow]{Fmt.Safe("⚠ Rafraîchissement impossible (dernier état gardé) : " + v.Error, width - 1)}[/]"));
         if (v.Warning != null)
@@ -284,10 +292,10 @@ public sealed class DashboardRenderer
     private const int HelpItemGap = 4;
 
     private static readonly (string Key, string Label)[] NavigateItems =
-        [("↑↓", "choisir une session"), ("⏎", "ouvrir la session"), ("v", "détail"), ("a", "agents")];
+        [("↑↓", "choisir une session"), ("⏎", "ouvrir la session"), ("v", "détail"), ("a", "agents"), ("o", "artefacts")];
 
     private static readonly (string Key, string Label)[] ActItems =
-        [("n", "nouvelle session"), ("s", "envoyer un message"), ("c", "compacter (/compact)"), ("x", "vider (/clear)"), ("f", "fermer la session")];
+        [("n", "nouvelle session"), ("s", "envoyer un message"), ("r", "répondre"), ("c", "compacter (/compact)"), ("x", "vider (/clear)"), ("f", "fermer la session")];
 
     /// <summary>
     /// Aide explicite des touches, groupée par thème en colonnes alignées : la touche en couleur, son action en clair et atténuée.

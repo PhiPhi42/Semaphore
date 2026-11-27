@@ -134,10 +134,12 @@ public static class SessionTable
             var s = sessions[i];
             var selected = s.Id == selectedId;
             var highlight = selected && style.Highlight;
-            var name = Fmt.Safe(s.Name, layout.NameWidth - 2);
+            var badge = ArtifactBadge(s);
+            var name = Fmt.Safe(s.Name, layout.NameWidth - 2 - badge.Length);
+            var badgeMarkup = badge.Length > 0 ? $"[cyan]{badge}[/]" : "";
             var cells = new List<(string Markup, int Width, bool Right)>
             {
-                ((selected ? "[bold blue]▶[/] " : "  ") + (selected ? $"[bold]{name}[/]" : name), layout.NameWidth, false)
+                ((selected ? "[bold blue]▶[/] " : "  ") + (selected ? $"[bold]{name}[/]" : name) + badgeMarkup, layout.NameWidth, false)
             };
             if (layout.Id) cells.Add(($"[grey]{s.Id}[/]", IdWidth, false));
             cells.Add((Fmt.StateShort(s.State), StateWidth, false));
@@ -146,12 +148,22 @@ public static class SessionTable
             if (layout.Tokens) cells.Add((Fmt.TokensShort(s.Tokens.Fresh), TokensWidth, true));
             if (layout.Agents) cells.Add((Fmt.Agents(s), AgentsWidth, true));
             if (layout.QuestionWidth > 0)
-                cells.Add((s.LastQuestion is null ? "[grey]-[/]" : Fmt.Safe(s.LastQuestion, layout.QuestionWidth), layout.QuestionWidth, false));
+                cells.Add((QuestionCell(s, layout.QuestionWidth), layout.QuestionWidth, false));
 
             table.AddRow(cells.Select(c => Cell(c.Markup, c.Width, c.Right, left, right, highlight)).ToArray());
         }
         return table;
     }
+
+    /// <summary>Indicateur d'artefacts claude.ai de la session (« ◆2 »), précédé d'une espace ; vide s'il n'y en a pas. Quatre caractères au plus.</summary>
+    public static string ArtifactBadge(SessionView s) =>
+        s.Artifacts.Count == 0 ? "" : " ◆" + (s.Artifacts.Count > 9 ? "9+" : s.Artifacts.Count.ToString());
+
+    /// <summary>Ce que la session attend (question à choix, permission, invite), en évidence, sinon sa dernière question.</summary>
+    private static string QuestionCell(SessionView s, int width) =>
+        s.AttentionSummary is { } attention ? $"[yellow]{Fmt.Safe(attention, width)}[/]"
+        : s.LastQuestion is null ? "[grey]-[/]"
+        : Fmt.Safe(s.LastQuestion, width);
 
     /// <summary>
     /// Contenu d'une cellule : marges, texte complété à la largeur de la colonne, et surlignage (texte uni, gras, sur fond bleu)

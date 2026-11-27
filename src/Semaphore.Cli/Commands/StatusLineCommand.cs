@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text.Json;
 using Semaphore.Core;
+using Semaphore.Core.Setup;
 using Semaphore.Core.Usage;
 using Spectre.Console.Cli;
 
@@ -9,7 +10,7 @@ namespace Semaphore.Cli.Commands;
 public sealed class StatusLineSettings : CommandSettings
 {
     [CommandOption("--install")]
-    [Description("Affiche le bloc « statusLine » à ajouter à ~/.claude/settings.json (sem ne modifie jamais ce fichier).")]
+    [Description("Affiche le bloc « statusLine » à ajouter à ~/.claude/settings.json (« sem setup » le modifie, après accord).")]
     public bool Install { get; init; }
 }
 
@@ -56,19 +57,8 @@ public static class StatusLine
         return buffer.ToArray();
     }
 
-    /// <summary>
-    /// Chemin de <c>sem</c> tel qu'il figure dans la commande de la ligne d'état. Sous Windows, les « \ » deviennent des « / » (Git Bash mange
-    /// les antislashs, et <c>C:/…/sem.exe</c> passe partout) et, sans caractère spécial, le chemin n'est PAS entouré de guillemets : une
-    /// commande qui commence par une chaîne entre guillemets n'est pas exécutée par PowerShell (il faudrait « &amp; »), alors qu'un chemin nu
-    /// marche dans Git Bash comme dans PowerShell. Avec un espace (nom d'utilisateur), les guillemets restent nécessaires (Git Bash seulement).
-    /// Ailleurs, toujours entre guillemets.
-    /// </summary>
-    public static string CommandPath(string semPath, bool windows)
-    {
-        if (!windows) return $"\"{semPath}\"";
-        var path = semPath.Replace('\\', '/');
-        return path.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '.' or '_' or '-' or ':' or '+' or '@' or '~') ? path : $"\"{path}\"";
-    }
+    /// <summary>Chemin de <c>sem</c> tel qu'il figure dans la commande de la ligne d'état (règles dans <see cref="SemCommandLine.CommandPath"/>).</summary>
+    public static string CommandPath(string semPath, bool windows) => SemCommandLine.CommandPath(semPath, windows);
 
     /// <summary>Bloc à ajouter à ~/.claude/settings.json pour brancher <c>sem statusline</c>.</summary>
     public static string InstallBlock(string semPath, bool? windows = null)
@@ -95,8 +85,8 @@ public sealed class StatusLineCommand : Command<StatusLineSettings>
         if (settings.Install)
         {
             var semPath = Environment.ProcessPath ?? "sem";
-            Console.Out.WriteLine("Pour afficher l'usage du forfait (5 h / 7 jours) dans sem, ajoute ce bloc à ~/.claude/settings.json.");
-            Console.Out.WriteLine("sem ne modifie jamais ce fichier ; si une « statusLine » existe déjà, appelle « sem statusline » depuis ton script en lui passant le JSON reçu sur stdin.");
+            Console.Out.WriteLine("Pour afficher l'usage du forfait (5 h / 7 jours) dans sem, ajoute ce bloc à ~/.claude/settings.json (ou lance « sem setup », qui le fait après accord).");
+            Console.Out.WriteLine("--install se contente de l'afficher ; si une « statusLine » existe déjà, appelle « sem statusline » depuis ton script en lui passant le JSON reçu sur stdin.");
             Console.Out.WriteLine();
             Console.Out.WriteLine(StatusLine.InstallBlock(semPath));
             return 0;

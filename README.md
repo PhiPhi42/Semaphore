@@ -79,7 +79,7 @@ Sous Windows, sem n'utilise pas tmux : il héberge lui-même les sessions (backe
   | `Ctrl+b Ctrl+b` | envoie un vrai `Ctrl+b` à Claude |
 
 - **Panneau d'information** : pendant une attache, les deux dernières lignes du terminal montrent, comme la barre d'état de tmux, des onglets puis la session courante. Ligne 1 : l'onglet du tableau de bord (` 0 ⌂ tableau `, toujours visible, comme `Ctrl+b 0`) puis les sessions du groupe en onglets numérotés (la courante en évidence, pastille `●` en cours, `?` attend une réponse, `○` inactive, `✓` terminée). Ligne 2 : action attendue, modèle, contexte (barre, `34 %`, `340k/1M`), agents actifs/total, forfait 5 h et 7 j (si `sem statusline` est installé) et le rappel « Ctrl+b puis : 0 tableau · n/p · d quitter · u usage · s masquer · m souris » (le préfixe `Ctrl+b` se tape d'abord, la commande ensuite ; versions plus courtes, jusqu'à « Ctrl+b d : quitter », si la largeur manque). Les éléments les moins utiles disparaissent quand le terminal est étroit. **Les onglets sont cliquables** : un clic gauche sur un onglet de session y bascule (comme `Ctrl+b N`), un clic sur l'onglet `0 ⌂ tableau` revient au tableau de bord (comme `Ctrl+b 0`), un clic sur la session courante ne fait rien. Tant que le panneau est affiché, sem pilote la souris du terminal (clics et molette) : les événements sur le panneau lui appartiennent ; ailleurs ils ne sont transmis à la session que si elle a elle-même demandé la souris (dans l'encodage qu'elle a demandé), sinon ils sont ignorés : **la molette n'est donc pas transmise à une session qui n'a pas demandé la souris**. **Pour sélectionner du texte pendant qu'une session est ouverte : Maj + glisser** (Windows Terminal, iTerm2). **`Ctrl+b m` désactive la capture de la souris** (préférence mémorisée, `Ctrl+b m` la réactive) : les onglets ne sont plus cliquables et la souris est celle de la session, comme avant la 0.11.0. Panneau masqué (`Ctrl+b s`) ou terminal trop petit : la souris de la session est relayée directement, comme avant. La session Claude n'a que le reste de l'écran (son pseudo-terminal perd deux lignes) ; le panneau est absent sous 12 lignes ou 40 colonnes, ou après `Ctrl+b s`. Les informations sont rafraîchies toutes les 2 s en arrière-plan. **Mode usage** (`Ctrl+b u`) : les blocs du tableau de bord (Forfait 5 h / 7 j avec heure de réinitialisation, Modèles, Agents sur 7 jours) s'affichent au-dessus des deux lignes, côte à côte (les Agents puis les Modèles disparaissent si le terminal est étroit), soit 8 lignes au total ; il demande 30 lignes au moins (en dessous, le panneau normal est gardé avec l'indication « u : fenêtre trop basse »). L'usage global n'est calculé que dans ce mode, au plus une fois par minute.
-- **Ligne d'état** (usage du forfait) : `sem statusline --install` affiche le bloc à ajouter à `%USERPROFILE%\.claude\settings.json`. Le chemin de `sem.exe` y figure avec des barres obliques et, s'il ne contient pas d'espace, sans guillemets : la commande est ainsi exécutée telle quelle par Git Bash comme par PowerShell. Avec un espace dans le chemin, les guillemets sont nécessaires et ne fonctionnent que sous Git Bash (PowerShell exigerait un `&` devant).
+- **Ligne d'état** (usage du forfait) : `sem setup` l'ajoute à `%USERPROFILE%\.claude\settings.json` après accord (voir [Configuration de Claude Code](#configuration-de-claude-code)) ; `sem statusline --install` affiche seulement le bloc à ajouter. Le chemin de `sem.exe` y figure avec des barres obliques et, s'il ne contient pas d'espace, sans guillemets : la commande est ainsi exécutée telle quelle par Git Bash comme par PowerShell. Avec un espace dans le chemin, les guillemets sont nécessaires et ne fonctionnent que sous Git Bash (PowerShell exigerait un `&` devant).
 - **Quitter** : avec `q`, `Q` ou `Ctrl+b d`, si l'hôte a des sessions, sem demande « Quitter sem : ⏎/g garder les N sessions en arrière-plan · t tout arrêter · Échap annuler » (avec le nombre de sessions au travail). Entrée ou `g` : sem quitte et les sessions continuent (message « sem quitté — N sessions continuent en arrière-plan ») ; `t` : l'hôte et ses sessions sont arrêtés proprement (les conversations restent reprenables : `sem go <session>` les rouvre avec `claude --resume`) ; Échap : retour au tableau de bord (ou à la session pour `Ctrl+b d`). Sans session, sem quitte sans rien demander ; sous tmux, rien n'est demandé.
 - **Mettre à jour** : le processus de l'hôte (`sem host`) reste actif tant qu'il a des sessions et garde les fichiers de l'outil ouverts ; sous Windows, `dotnet tool update` échoue alors avec « Access to the path … is denied ». **Avant de mettre à jour : `sem host stop`** (alias `sem stop` ; `--yes` pour passer la confirmation quand des sessions tournent ; « Aucun hôte en cours. » s'il n'y en a pas). Il attend la fin réelle du processus de l'hôte (15 s au plus). Quand l'hôte encore actif vient d'une autre version de sem, le tableau de bord l'indique (« hôte 0.8.0 encore actif : sem host stop pour passer à la nouvelle version »).
 - **Choix du backend** : `sem backend` affiche le backend courant, `sem backend tmux|native|auto` l'enregistre (`SEM_BACKEND` a priorité). tmux n'existe pas sous Windows.
@@ -105,15 +105,52 @@ Les sessions déjà ouvertes dans l'un des deux backends y restent. Avec le back
 - L'hôte écoute sur `~/.cache/semaphore/host.sock` (dossier privé 0700, vérifié avant chaque connexion). Si ce chemin est trop long pour un socket, il est placé dans `$XDG_RUNTIME_DIR` s'il existe, sinon dans `/tmp/sem-<uid>/` (Windows : dossier temporaire de l'utilisateur).
 - Si le terminal ne suit plus (fenêtre figée, `Ctrl+s`), sem s'en détache avec un message au lieu de ralentir la session ; `sem go` la rouvre.
 
+## Configuration de Claude Code
+
+Pour voir l'usage du forfait, les demandes de permission et les questions en attente, sem a besoin que Claude Code l'appelle : une **ligne d'état** (`sem statusline`) et deux **hooks** (`sem hook PermissionRequest`, `sem hook Notification`) à déclarer dans `~/.claude/settings.json` (Windows : `%USERPROFILE%\.claude\settings.json`, ou `$CLAUDE_CONFIG_DIR/settings.json`).
+
+**sem ne modifie ce fichier qu'avec votre accord.** Au lancement du tableau de bord, si la ligne d'état ou les hooks manquent, sem demande : « Configurer Claude Code pour sem (ligne d'état, hooks permission/notification) ? `o` oui · `p` plus tard · `j` ne plus demander » (Entrée, Échap ou toute autre issue = rien n'est écrit ; `j` mémorise le refus dans `prefs.json`, clé `askSetup`). La même chose, sans question au lancement, est faite par la commande `sem setup` :
+
+```bash
+sem setup --dry-run    # affiche les différences sans rien écrire
+sem setup              # affiche les différences puis demande confirmation
+sem setup --yes        # écrit sans confirmation
+sem setup --remove     # retire les entrées de sem (le reste du fichier n'est pas touché)
+```
+
+Ce que sem ajoute (rien d'autre) :
+
+```json
+"statusLine": { "type": "command", "command": "\"/chemin/sem\" statusline", "refreshInterval": 60 },
+"hooks": {
+  "PermissionRequest": [ { "hooks": [ { "type": "command", "command": "\"/chemin/sem\" hook PermissionRequest", "timeout": 5 } ] } ],
+  "Notification":      [ { "hooks": [ { "type": "command", "command": "\"/chemin/sem\" hook Notification",      "timeout": 5 } ] } ]
+}
+```
+
+Garanties : sauvegarde `settings.json.sem-<horodatage>.bak` avant toute écriture ; fusion JSON qui conserve toutes les autres clés (et les autres hooks, y compris ceux du même événement) ; ajout idempotent (les entrées de sem sont reconnues à leur commande `sem hook …` / `sem statusline`, jamais dupliquées ; une entrée dont le programme n'existe plus est mise à jour, une commande qui fonctionne n'est jamais réécrite) ; écriture atomique (fichier temporaire puis remplacement, droits conservés, lien symbolique suivi) ; **JSON invalide (ou avec commentaires) : rien n'est touché** et sem le dit ; **une `statusLine` d'un autre script n'est jamais remplacée** : sem explique comment appeler `sem statusline` depuis ce script en lui passant le JSON reçu sur stdin (les hooks sont ajoutés quand même). Le fichier est reformaté à l'écriture (indentation de 2 espaces) ; la sauvegarde garde l'original.
+
+**Les sessions Claude déjà ouvertes ne prennent la ligne d'état et les hooks qu'au redémarrage** : relancez-les (`/exit`, puis `sem go <session>` reprend la conversation).
+
+`sem hook` ne bloque jamais Claude Code : il lit le JSON du hook sur stdin, écrit un petit fichier d'attente par session (`~/.cache/semaphore/pending/<sessionId>.json`, dossier privé, écriture atomique), lance éventuellement une notification et sort aussitôt, **sans rien écrire sur stdout ni renvoyer de décision** : la boîte de permission de Claude Code s'affiche normalement. Il ne dépend que de stdin et de fichiers, et n'échoue jamais (code 0).
+
+### Questions, permissions, artefacts et notifications
+
+- **Question à choix** (outil `AskUserQuestion`, repérée dans la transcription : appel d'outil sans résultat) : la ligne de la session affiche `question : …` à la place de la dernière question. `r` (ou `⏎` dans le détail `v`) affiche la question et ses options ; le choix est envoyé à la session par flèche bas × (n − 1) puis Entrée (la première option est sélectionnée par défaut). Cas pris en charge : une seule question à choix unique, 9 options au plus ; plusieurs questions, choix multiple ou « Autre » : sem propose d'ouvrir la session. La question est relue juste avant l'envoi : si elle a déjà reçu sa réponse, rien n'est envoyé.
+- **Question en texte libre** : quand Claude a fini son tour, la touche `s` (envoyer un message) affiche d'abord sa dernière réponse (fin du texte, coupée proprement) au-dessus du champ de saisie.
+- **Demande de permission** (hook `PermissionRequest`) : la ligne affiche `` permission : Bash `git push…` ``. `r` propose Oui / Non / ouvrir la session : **Oui envoie Entrée** (qui valide l'option sélectionnée dans la boîte de Claude Code, « Oui » par défaut), **Non envoie Échap** (qui annule). « Annuler » est l'option sélectionnée d'emblée : valider avec Entrée n'autorise rien. L'attente disparaît dès que la transcription avance (réponse donnée dans la session, outil exécuté, activité d'un sous-agent) ou après une réponse envoyée par sem. Une session qui attend une réponse refuse le texte libre (`s`, `sem send`) sans confirmation, même si son état affiché a du retard.
+- **Notifications système** (`sem hook`, demande de permission ou attente de l'utilisateur) : macOS `osascript`, Windows notification toast via Windows PowerShell (sans module tiers ; si le toast échoue, rien ne s'affiche), Linux `notify-send` s'il est installé. Lancement détaché, jamais d'échec ; `sem notifications off` les coupe (`on` les rétablit ; préférence `notifications` de `prefs.json`).
+- **Artefacts claude.ai** : les liens `https://claude.ai/…artifact/<id>` cités dans la session (résultats d'outils et textes) sont relevés au fil de la lecture de la transcription (nouvelles lignes seulement) ; la ligne affiche `◆2` après le nom, `v` les liste et `o` ouvre celui de votre choix dans le navigateur (macOS `open`, Windows `explorer.exe`, Linux `xdg-open`). Seuls les liens `https://claude.ai/…` sont ouverts. Le titre est celui du lien Markdown `[titre](url)` s'il existe, sinon l'identifiant.
+
 ## Usage du forfait (facultatif)
 
-Claude Code n'expose les limites de votre forfait que par son script de ligne d'état. Pour les afficher dans sem :
+Claude Code n'expose les limites de votre forfait que par son script de ligne d'état. Pour les afficher dans sem, acceptez la question du lancement ou lancez `sem setup` (voir ci-dessus). À la main :
 
 ```bash
 sem statusline --install
 ```
 
-La commande affiche le bloc `statusLine` à ajouter à `~/.claude/settings.json` (sem ne modifie jamais ce fichier). Une fois ajouté, Claude Code appelle `sem statusline` : il enregistre pour sem le pourcentage du forfait sur 5 h et sur 7 jours (`~/.cache/semaphore/ratelimits.json`) et affiche une ligne courte en bas de chaque session Claude. Sans cette étape, le panneau indique « non disponible ».
+La commande affiche le bloc `statusLine` à ajouter à `~/.claude/settings.json` (elle ne modifie pas le fichier ; `sem setup` le fait, après accord). Une fois ajouté, Claude Code appelle `sem statusline` : il enregistre pour sem le pourcentage du forfait sur 5 h et sur 7 jours (`~/.cache/semaphore/ratelimits.json`) et affiche une ligne courte en bas de chaque session Claude. Sans cette étape, le panneau indique « non disponible ».
 
 ## Utilisation
 
@@ -130,8 +167,10 @@ Avec le backend natif, `sem` ouvre le tableau de bord directement dans votre ter
 | molette | changer de session |
 | `v` | détail de la session |
 | `a` | sous-agents |
+| `o` | artefacts claude.ai de la session (`◆2` sur la ligne) : choisir puis ouvrir dans le navigateur |
 | `n` | nouvelle session |
-| `s` | envoyer un message |
+| `s` | envoyer un message (la dernière réponse de Claude s'affiche au-dessus du champ de saisie) |
+| `r` | répondre à la question à choix ou à la demande de permission de la session (aussi `⏎` dans le détail `v`) |
 | `c` | `/compact` |
 | `x` | `/clear` |
 | `f` | fermer la session |
@@ -176,6 +215,8 @@ La souris n'est activée que pour la session tmux `sem`.
 | `sem close <s> [--yes]` | ferme la session après confirmation | `sem close cymanage` |
 | `sem host stop [--yes]` (ou `sem stop`) | arrête l'hôte natif et ses sessions (confirmation s'il en reste) ; à faire avant `dotnet tool update` | `sem host stop` |
 | `sem backend [tmux\|native\|auto]` | affiche ou enregistre l'hébergement des sessions | `sem backend native` |
+| `sem setup [--yes] [--dry-run] [--remove]` | configure Claude Code pour sem dans `settings.json` (ligne d'état, hooks), après accord, avec sauvegarde ; `--remove` retire nos entrées | `sem setup --dry-run` |
+| `sem notifications [on\|off]` | affiche ou règle les notifications système des permissions et attentes | `sem notifications off` |
 | `sem statusline [--install]` | ligne d'état Claude Code ; `--install` affiche le bloc à ajouter à `settings.json` | `sem statusline --install` |
 | `sem --version` (`-v`) | version installée | `sem --version` |
 
@@ -222,5 +263,8 @@ Sources de données lues dans `~/.claude` :
 | Sous-agents | `<sessionId>/subagents/agent-*.jsonl` |
 | Sessions en arrière-plan | `claude agents --json --all`, `~/.claude/jobs/<jobId>/state.json` |
 | Limites du forfait | `~/.cache/semaphore/ratelimits.json`, alimenté par `sem statusline` |
+| Questions à choix | appel d'outil `AskUserQuestion` sans résultat dans la transcription (`questions[]` : `question`, `header`, `multiSelect`, `options[]`) |
+| Permissions, attentes | `~/.cache/semaphore/pending/<sessionId>.json`, écrit par `sem hook` (hooks `PermissionRequest` et `Notification`) |
+| Artefacts | liens `https://claude.ai/…artifact/<id>` des textes et résultats d'outils de la transcription |
 
 Le cache de l'index d'usage est dans `~/.cache/semaphore/`.

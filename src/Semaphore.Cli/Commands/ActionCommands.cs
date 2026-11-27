@@ -122,12 +122,25 @@ public static class WaitingGuard
 {
     public static bool Confirm(SessionView session, bool yes)
     {
-        if (session.State != SessionState.WaitingInput || yes) return true;
+        if (!session.IsWaitingForAnswer || yes) return true;
         if (!AnsiConsole.Profile.Capabilities.Interactive)
             throw new SemException($"« {session.Name} » attend une réponse : ajoute --yes pour envoyer quand même.");
-        return AnsiConsole.Confirm(
-            $"[yellow]{Markup.Escape(session.Name)} attend une réponse[/] (autorisation ou question) : le texte serait pris pour cette réponse. Envoyer quand même ?",
-            defaultValue: false);
+        return AnsiConsole.Confirm(Prompt(session), defaultValue: false);
+    }
+
+    /// <summary>
+    /// Question posée avant d'écrire dans une session qui attend une réponse. Quand l'attente est connue avec précision (question à choix, permission),
+    /// elle est nommée et la touche <c>r</c> du tableau de bord est indiquée : c'est elle qui répond à la place du texte.
+    /// </summary>
+    public static string Prompt(SessionView session)
+    {
+        var name = Markup.Escape(session.Name);
+        var precise = session.Choice != null || session.Request is { Kind: Semaphore.Core.Hooks.PendingKind.Permission };
+        var what = session.Choice != null ? "une question à choix"
+            : precise ? "une autorisation"
+            : "une réponse (autorisation ou question)";
+        var hint = precise ? " [grey](la touche r du tableau de bord y répond sans texte)[/]" : "";
+        return $"[yellow]{name} attend {what}[/]{hint} : le texte serait pris pour cette réponse. Envoyer quand même ?";
     }
 }
 
@@ -200,7 +213,7 @@ public static class CloseGuard
         return s.State switch
         {
             SessionState.Running => $"[red]Claude travaille encore : la tâche sera interrompue.[/] Fermer [bold]{name}[/] ?",
-            SessionState.WaitingInput => $"[yellow]{name} attend une réponse.[/] Fermer [bold]{name}[/] quand même ?",
+            _ when s.IsWaitingForAnswer => $"[yellow]{name} attend une réponse.[/] Fermer [bold]{name}[/] quand même ?",
             _ => $"Fermer [bold]{name}[/] ?"
         };
     }

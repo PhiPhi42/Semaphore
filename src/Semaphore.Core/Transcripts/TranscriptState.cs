@@ -37,6 +37,30 @@ public sealed class TranscriptState
 
     public string? LastStopReason { get; internal set; }
 
+    /// <summary>Horodatage de la dernière entrée utilisateur ou assistant, résultats d'outils compris : sert à savoir si la session a avancé depuis une demande de permission.</summary>
+    public DateTimeOffset? LastEntryAt { get; internal set; }
+
+    /// <summary>Question <c>AskUserQuestion</c> en attente de réponse (tool_use sans tool_result), ou null.</summary>
+    public PendingChoice? PendingChoice { get; internal set; }
+
+    internal string? PendingChoiceMessageId;
+
+    /// <summary>Artefacts claude.ai cités dans la session, dans l'ordre de première apparition.</summary>
+    public List<ArtifactLink> Artifacts { get; } = new();
+
+    internal void NoteEntry(DateTimeOffset at)
+    {
+        if (LastEntryAt is null || at > LastEntryAt) LastEntryAt = at;
+    }
+
+    /// <summary>Ajoute un artefact ; un doublon (même identifiant) ne fait que compléter son titre.</summary>
+    internal void AddArtifact(ArtifactLink link)
+    {
+        var index = Artifacts.FindIndex(a => a.Id == link.Id);
+        if (index < 0) Artifacts.Add(link);
+        else if (Artifacts[index].Title is null && link.Title is not null) Artifacts[index] = Artifacts[index] with { Title = link.Title };
+    }
+
     public TranscriptState(string path) => Path = path;
 
     public IEnumerable<Turn> QuestionTurns => Turns.Where(t => t.Question != null);
@@ -63,5 +87,9 @@ public sealed class TranscriptState
         Tools.Clear();
         FirstAt = LastAt = null;
         LastAssistantText = HandbackReport = LastStopReason = null;
+        LastEntryAt = null;
+        PendingChoice = null;
+        PendingChoiceMessageId = null;
+        Artifacts.Clear();
     }
 }

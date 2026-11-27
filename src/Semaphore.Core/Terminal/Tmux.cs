@@ -39,6 +39,9 @@ public interface ITmux
     /// </summary>
     void SendLine(string paneId, string text, bool clearInputFirst = false);
 
+    /// <summary>Envoie une touche nommée à tmux (<c>Enter</c>, <c>Escape</c>, <c>Down</c>) au panneau : jamais du texte libre.</summary>
+    void SendKey(string paneId, string key);
+
     /// <summary>Vrai si le processus courant tourne déjà dans un client tmux.</summary>
     bool InsideTmux { get; }
 
@@ -265,6 +268,12 @@ public sealed class Tmux : ITmux
         Check(_runner.Run(Binary, ["send-keys", "-t", paneId, "-l", "--", single]), "l'envoi du texte");
         Thread.Sleep(150); // laisse la TUI absorber le texte avant la validation
         Check(_runner.Run(Binary, ["send-keys", "-t", paneId, "Enter"]), "l'envoi d'Entrée");
+    }
+
+    public void SendKey(string paneId, string key)
+    {
+        if (key is not ("Enter" or "Escape" or "Down")) throw new SemException($"Touche non autorisée : {key}.");
+        Check(_runner.Run(Binary, ["send-keys", "-t", paneId, key]), $"l'envoi de la touche {key}");
     }
 
     public void Go(string windowTarget)

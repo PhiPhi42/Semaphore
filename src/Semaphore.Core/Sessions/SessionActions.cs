@@ -1,3 +1,4 @@
+using Semaphore.Core.Hooks;
 using Semaphore.Core.Processes;
 using Semaphore.Core.Terminal;
 
@@ -34,6 +35,7 @@ public sealed class SessionActions
     private readonly IProcessRunner? _runner;
     private readonly ControlPost? _control;
     private readonly WindowLock? _windowLock;
+    private readonly IPendingProbe? _pending;
     private readonly Func<long> _nowMs;
     private readonly Action<TimeSpan> _sleep;
 
@@ -48,9 +50,10 @@ public sealed class SessionActions
     /// <param name="processes">Si fourni, permet de revérifier avant chaque envoi que le panneau héberge bien le processus claude.</param>
     public SessionActions(ISessionBackend backend, SemOptions options, Func<string?>? locateClaude = null, IProcessTable? processes = null, TrustChecker? trust = null,
         IProcessRunner? runner = null, Action<TimeSpan>? sleep = null, ControlPost? control = null,
-        WindowLock? windowLock = null, Func<long>? nowMs = null)
+        WindowLock? windowLock = null, Func<long>? nowMs = null, IPendingProbe? pending = null)
     {
         _windowLock = windowLock;
+        _pending = pending;
         _nowMs = nowMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         _control = control;
         _backend = backend;
@@ -298,6 +301,70 @@ public sealed class SessionActions
 
     public void Clear(SessionView session, bool allowWaiting = false) => Deliver(session, "/clear", allowWaiting, clearInputFirst: true);
 
+    /// <summary>Pause entre deux touches : la TUI doit absorber la flèche avant l'Entrée qui valide (comme la pause de <c>SendLine</c> avant Entrée).</summary>
+    private static readonly TimeSpan KeyGap = TimeSpan.FromMilliseconds(80);
+
+    /// <summary>
+    /// Répond à une question à choix (<c>AskUserQuestion</c>) : option <paramref name="option"/> (1 = la première, sélectionnée par défaut), choisie par flèche bas
+    /// × (n − 1) puis Entrée. Seule la question simple (une question, choix unique) est prise en charge. La question est relue juste avant l'envoi : si elle n'est
+    /// plus en attente (répondue dans la session, interrompue), rien n'est envoyé.
+    /// </summary>
+    public string AnswerChoice(SessionView session, int option)
+    {
+        var shown = session.Choice ?? throw new SemException($"« {session.Name} » n'a pas de question à choix en attente.");
+        if (!shown.IsSupported)
+            throw new SemException("Cette question (plusieurs questions, choix multiple ou plus de 9 options) ne se répond pas d'ici : ouvre la session.");
+        if (option < 1 || option > shown.Options.Count) throw new SemException($"Option {option} inexistante (de 1 à {shown.Options.Count}).");
+        var probe = _pending ?? throw new SemException("Réponse impossible : la transcription ne peut pas être relue.");
+
+        var pane = PaneForKeys(session);
+        var current = probe.CurrentChoice(session.SessionId);
+        if (current is null || current.ToolUseId != shown.ToolUseId)
+            throw new SemException($"La question de « {session.Name} » n'est plus en attente (déjà répondue ?) : rien n'a été envoyé.");
+
+        var keys = Enumerable.Repeat(SessionKey.Down, option - 1).Append(SessionKey.Enter).ToList();
+        SendKeys(pane, keys);
+        return $"Option {option} envoyée à « {session.Name} » : {shown.Options[option - 1].Label}";
+    }
+
+    /// <summary>
+    /// Répond à une demande de permission signalée par le hook : « oui » = Entrée (valide l'option sélectionnée, « Oui » par défaut), « non » = Échap (annule).
+    /// La demande est relue juste avant l'envoi ; l'attente enregistrée est effacée après.
+    /// </summary>
+    public string AnswerPermission(SessionView session, bool allow)
+    {
+        var shown = session.Request is { Kind: PendingKind.Permission } r ? r : throw new SemException($"« {session.Name} » n'a pas de demande de permission en attente.");
+        var probe = _pending ?? throw new SemException("Réponse impossible : la transcription ne peut pas être relue.");
+
+        var pane = PaneForKeys(session);
+        var current = probe.CurrentRequest(session.SessionId);
+        if (current is not { Kind: PendingKind.Permission } || current.At != shown.At)
+            throw new SemException($"La demande de « {session.Name} » n'est plus en attente (déjà répondue ?) : rien n'a été envoyé.");
+
+        SendKeys(pane, [allow ? SessionKey.Enter : SessionKey.Escape]);
+        probe.ClearRequest(session.SessionId);
+        return allow ? $"Entrée envoyée à « {session.Name} » (autorisé)." : $"Échap envoyé à « {session.Name} » (refusé).";
+    }
+
+    // Mêmes garde-fous que l'envoi de texte : session ouverte dans le backend, panneau existant, hors mode copie, pas un shell, bon processus.
+    private HostedSession PaneForKeys(SessionView session)
+    {
+        if (session.State == SessionState.Finished)
+            throw new SemException($"« {session.Name} » est terminée : rouvre-la d'abord avec « sem go {session.Id} ».");
+        if (session.TmuxPaneId is null)
+            throw new SemException($"« {session.Name} » n'est pas dans tmux : impossible de lui répondre. Ouvre-la d'abord avec « sem go {session.Id} ».");
+        return VerifyPane(session);
+    }
+
+    private void SendKeys(HostedSession pane, IReadOnlyList<SessionKey> keys)
+    {
+        for (var i = 0; i < keys.Count; i++)
+        {
+            if (i > 0) _sleep(KeyGap);
+            _backend.SendKey(pane.Id, keys[i]);
+        }
+    }
+
     private void Deliver(SessionView session, string text, bool allowWaiting, bool clearInputFirst)
     {
         if (string.IsNullOrWhiteSpace(text)) throw new SemException("Le message est vide.");
@@ -305,7 +372,7 @@ public sealed class SessionActions
             throw new SemException($"« {session.Name} » est terminée : rouvre-la d'abord avec « sem go {session.Id} » avant de lui écrire.");
         if (session.TmuxPaneId is null)
             throw new SemException($"« {session.Name} » n'est pas dans tmux : impossible de lui écrire. Ouvre-la d'abord avec « sem go {session.Id} ».");
-        if (session.State == SessionState.WaitingInput && !allowWaiting)
+        if (session.IsWaitingForAnswer && !allowWaiting)
             throw new SemException($"« {session.Name} » attend une réponse (autorisation ou question) : ton texte serait pris pour cette réponse. Confirme explicitement (--yes).");
 
         var pane = VerifyPane(session);
@@ -358,7 +425,7 @@ public sealed class SessionActions
 
     private string CloseInteractive(SessionView session, bool allowWaiting)
     {
-        if (session.State == SessionState.WaitingInput && !allowWaiting)
+        if (session.IsWaitingForAnswer && !allowWaiting)
             throw new SemException($"« {session.Name} » attend une réponse : /exit serait pris pour cette réponse. Confirme explicitement.");
 
         var pane = VerifyPane(session); // mêmes garde-fous que send : panneau existant, hors copy-mode, pas un shell, bon processus

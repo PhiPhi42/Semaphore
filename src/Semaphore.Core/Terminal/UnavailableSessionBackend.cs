@@ -23,6 +23,7 @@ public sealed class UnavailableSessionBackend : ISessionBackend
     public string Create(HostedSessionSpec spec) => throw Unavailable();
     public void Move(string target, string destination) => throw Unavailable();
     public void WriteLine(string id, string text, bool clearInputFirst = false) => throw Unavailable();
+    public void SendKey(string id, SessionKey key) => throw Unavailable();
     public void Rename(string target, string title) => throw Unavailable();
     public void SetMetadata(string target, HostedMetadata key, string value) => throw Unavailable();
     public void Restart(string id) => throw Unavailable();

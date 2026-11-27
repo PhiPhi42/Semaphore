@@ -176,6 +176,12 @@ public sealed class FakeTmux : ITmux
         if (clearInputFirst) SentWithClear.Add((paneId, text));
         AfterSend?.Invoke();
     }
+    public List<(string Pane, string Key)> Keys { get; } = [];
+    public void SendKey(string paneId, string key)
+    {
+        Keys.Add((paneId, key));
+        Operations.Add("key:" + key);
+    }
     public void Go(string windowTarget) { GoTargets.Add(windowTarget); Operations.Add("go:" + windowTarget); }
     public List<(string Target, string Option, string Value)> WindowOptions { get; } = [];
     public List<string> Respawned { get; } = [];

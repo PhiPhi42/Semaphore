@@ -34,6 +34,10 @@ public sealed class DetailRenderer
         // Informations du démon (sessions bg) : action attendue, activité en cours, dernier résultat.
         if (s.State == Core.Sessions.SessionState.WaitingInput && s.Needs != null)
             info.AddRow("[yellow]Attend[/]", $"[yellow]{Fmt.Safe(s.Needs)}[/]");
+        if (s.AttentionSummary is { } attention)
+            info.AddRow("[yellow]Attend[/]", $"[yellow]{Fmt.Safe(attention, 400)}[/]" + (s.Choice is { IsSupported: false } ? " [grey](à répondre dans la session)[/]" : ""));
+        if (s.Artifacts.Count > 0)
+            info.AddRow("[grey]Artefacts[/]", string.Join("  ", s.Artifacts.Select(a => $"[cyan]◆[/] {Fmt.Safe(a.Label, 40)}")) + "  [grey](o pour ouvrir)[/]");
         if (s.Detail != null && s.Detail != s.Result)
             info.AddRow("[grey]Activité[/]", Fmt.Safe(s.Detail));
         if (s.Result != null && s.State != Core.Sessions.SessionState.Running)

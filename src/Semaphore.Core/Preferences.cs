@@ -15,9 +15,11 @@ public enum DensityMode
 /// <param name="Backend">Hébergement des sessions choisi par <c>sem backend</c> ; null = défaut de la plateforme.</param>
 /// <param name="AttachPanel">Panneau d'information en bas de l'écran pendant une attache (backend natif) ; <c>Ctrl+b s</c> le masque ou l'affiche.</param>
 /// <param name="AttachPanelUsage">Mode usage du panneau d'attache (blocs forfait, modèles, agents) ; <c>Ctrl+b u</c> le bascule.</param>
+/// <param name="Notifications">Notifications système de <c>sem hook</c> (demande de permission, attente de l'utilisateur) ; <c>sem notifications off</c> les coupe.</param>
+/// <param name="AskSetup">Proposer, au lancement du tableau de bord, de configurer Claude Code pour sem (ligne d'état, hooks) quand cela manque ; « j ne plus demander » le coupe.</param>
 /// <param name="AttachMouse">Capture de la souris par le panneau d'attache (onglets cliquables) ; <c>Ctrl+b m</c> l'active ou la désactive (désactivée : la souris est celle de la session, comme avant 0.11.0).</param>
 public sealed record UserPreferences(DensityMode Density = DensityMode.Auto, BackendKind? Backend = null, bool AttachPanel = true, bool AttachPanelUsage = false,
-    bool AttachMouse = true);
+    bool AttachMouse = true, bool Notifications = true, bool AskSetup = true);
 
 public sealed class PreferencesStore
 {
@@ -37,7 +39,9 @@ public sealed class PreferencesStore
             var panel = !doc.RootElement.TryGetProperty("attachPanel", out var p) || p.ValueKind != JsonValueKind.False; // absent ou illisible : affiché
             var usage = doc.RootElement.TryGetProperty("attachPanelUsage", out var u) && u.ValueKind == JsonValueKind.True; // absent ou illisible : mode normal
             var mouse = !doc.RootElement.TryGetProperty("attachMouse", out var m) || m.ValueKind != JsonValueKind.False; // absent ou illisible : capture active
-            return new UserPreferences(density, Read<BackendKind>(doc.RootElement, "backend"), panel, usage, mouse);
+            var notifications = !doc.RootElement.TryGetProperty("notifications", out var n) || n.ValueKind != JsonValueKind.False; // absent ou illisible : activées
+            var askSetup = !doc.RootElement.TryGetProperty("askSetup", out var a) || a.ValueKind != JsonValueKind.False; // absent ou illisible : on demande
+            return new UserPreferences(density, Read<BackendKind>(doc.RootElement, "backend"), panel, usage, mouse, notifications, askSetup);
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
@@ -67,6 +71,8 @@ public sealed class PreferencesStore
             if (!preferences.AttachPanel) values["attachPanel"] = false; // la valeur par défaut (affiché) n'est pas écrite
             if (preferences.AttachPanelUsage) values["attachPanelUsage"] = true;
             if (!preferences.AttachMouse) values["attachMouse"] = false;
+            if (!preferences.Notifications) values["notifications"] = false;
+            if (!preferences.AskSetup) values["askSetup"] = false;
             // Écriture atomique : fichier temporaire puis remplacement, pour qu'un lecteur (ou un second sem) ne voie jamais un fichier tronqué.
             var temporary = $"{_file}.{Guid.NewGuid():N}.tmp";
             try

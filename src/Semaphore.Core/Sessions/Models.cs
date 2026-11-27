@@ -1,3 +1,4 @@
+using Semaphore.Core.Hooks;
 using Semaphore.Core.Transcripts;
 
 namespace Semaphore.Core.Sessions;
@@ -99,6 +100,26 @@ public sealed record SessionView
     public DateTimeOffset? StartedAt { get; init; }
     public DateTimeOffset? UpdatedAt { get; init; }
     public string? TranscriptPath { get; init; }
+
+    /// <summary>Question à choix (<c>AskUserQuestion</c>) en attente de réponse, d'après la transcription.</summary>
+    public PendingChoice? Choice { get; init; }
+
+    /// <summary>Attente signalée par un hook de Claude Code (permission, invite) et pas encore dépassée par la transcription.</summary>
+    public PendingRequest? Request { get; init; }
+
+    /// <summary>Artefacts claude.ai cités dans la session.</summary>
+    public IReadOnlyList<ArtifactLink> Artifacts { get; init; } = [];
+
+    /// <summary>Dernière réponse textuelle de Claude (tronquée à 4 000 caractères) : la question en texte libre qu'il pose en fin de tour.</summary>
+    public string? LastReply { get; init; }
+
+    /// <summary>La session attend une réponse à une autorisation ou à une question : un texte envoyé serait pris pour cette réponse.</summary>
+    public bool IsWaitingForAnswer => State == SessionState.WaitingInput || Choice != null || Request is { Kind: PendingKind.Permission };
+
+    /// <summary>Résumé de ce que la session attend (question à choix, permission, invite) ; null s'il n'y a rien de précis.</summary>
+    public string? AttentionSummary =>
+        Choice is { } c ? "question : " + (string.IsNullOrWhiteSpace(c.Question) ? c.Header ?? "choix" : c.Question)
+        : Request?.Summary;
 
     public bool InTmux => TmuxTarget != null;
 

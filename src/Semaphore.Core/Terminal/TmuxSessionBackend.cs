@@ -21,6 +21,8 @@ public sealed class TmuxSessionBackend : ISessionBackend
 
     public void WriteLine(string id, string text, bool clearInputFirst = false) => _tmux.SendLine(id, text, clearInputFirst);
 
+    public void SendKey(string id, SessionKey key) => _tmux.SendKey(id, key switch { SessionKey.Enter => "Enter", SessionKey.Escape => "Escape", _ => "Down" });
+
     public void Rename(string target, string title) => _tmux.RenameWindow(target, title);
 
     public void SetMetadata(string target, HostedMetadata key, string value) => _tmux.SetWindowOption(target, OptionOf(key), value);

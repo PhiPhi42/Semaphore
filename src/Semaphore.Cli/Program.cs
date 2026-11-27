@@ -6,6 +6,7 @@ using Semaphore.Cli.Infrastructure;
 using Semaphore.Cli.Rendering;
 using Semaphore.Core;
 using Semaphore.Core.Host;
+using Semaphore.Core.Hooks;
 using Semaphore.Core.Processes;
 using Semaphore.Core.Sessions;
 using Semaphore.Core.Terminal;
@@ -17,6 +18,11 @@ using Spectre.Console.Cli;
 // « sem statusline » est appelé très souvent par Claude Code : chemin rapide, sans construire l'application (hors --install / aide).
 if (args.Length > 0 && args[0] == "statusline" && !args.Skip(1).Any(a => a is "--install" or "-h" or "--help"))
     return StatusLine.Run(Console.OpenStandardInput(), Console.Out, new RateLimitStore(ClaudePaths.DefaultCacheDir()), DateTimeOffset.UtcNow);
+
+// « sem hook <événement> » (hooks PermissionRequest / Notification de Claude Code) : même chemin rapide. Il ne dépend que de stdin et de fichiers, n'écrit rien
+// sur stdout (aucune décision pour Claude Code), ne bloque jamais et renvoie toujours 0.
+if (args.Length >= 2 && args[0] == "hook" && !args.Skip(1).Any(a => a is "-h" or "--help"))
+    return HookRunner.Run(args[1], Console.OpenStandardInput());
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
@@ -56,7 +62,14 @@ services.AddSingleton<TranscriptLocator>();
 services.AddSingleton<TranscriptCache>();
 services.AddSingleton<SubagentReader>();
 services.AddSingleton<JobStateReader>();
-services.AddSingleton<SessionCatalog>();
+services.AddSingleton(new PendingStore(PendingStore.DirectoryIn(ClaudePaths.DefaultCacheDir())));
+services.AddSingleton<SessionCatalog>(sp => new SessionCatalog(
+    sp.GetRequiredService<SessionFileReader>(), sp.GetRequiredService<AgentsClient>(), sp.GetRequiredService<ISessionBackend>(), sp.GetRequiredService<IProcessTable>(),
+    sp.GetRequiredService<TranscriptLocator>(), sp.GetRequiredService<TranscriptCache>(), sp.GetRequiredService<SubagentReader>(), sp.GetRequiredService<SemOptions>(),
+    sp.GetRequiredService<JobStateReader>(), sp.GetRequiredService<PendingStore>()));
+services.AddSingleton<IPendingProbe>(sp => sp.GetRequiredService<SessionCatalog>());
+services.AddSingleton<IUrlOpener, UrlOpener>();
+services.AddSingleton<ReplyFlow>();
 services.AddSingleton<TrustChecker>();
 services.AddSingleton<SessionLauncher>();
 services.AddSingleton(new WindowLock(ClaudePaths.DefaultCacheDir()));
@@ -77,6 +90,9 @@ app.Configure(config =>
     config.AddCommand<HostCommand>("host").IsHidden().WithDescription("Hôte de sessions natif (usage interne : démarré à la demande).");
     config.AddCommand<StopCommand>("stop").WithDescription("Arrête l'hôte de sessions natif et ses sessions (= sem host stop ; à faire avant dotnet tool update).");
     config.AddCommand<BackendCommand>("backend").WithDescription("Affiche ou choisit l'hébergement des sessions (tmux ou native).");
+    config.AddCommand<SetupCommand>("setup").WithDescription("Configure Claude Code pour sem dans settings.json (ligne d'état, hooks permission/notification), après accord ; --remove pour retirer.");
+    config.AddCommand<HookCommand>("hook").IsHidden().WithDescription("Hook de Claude Code (PermissionRequest, Notification) : usage interne, installé par sem setup.");
+    config.AddCommand<NotificationsCommand>("notifications").WithDescription("Active ou coupe les notifications système des demandes de permission et attentes (on / off).");
     config.AddCommand<StatusLineCommand>("statusline").WithDescription("Ligne d'état de Claude Code : enregistre les limites du forfait (--install : bloc à ajouter à settings.json).");
     config.AddCommand<LsCommand>("ls").WithDescription("Liste les sessions Claude Code.");
     config.AddCommand<ShowCommand>("show").WithDescription("Détail d'une session : questions, contexte, tokens par tour, agents.");

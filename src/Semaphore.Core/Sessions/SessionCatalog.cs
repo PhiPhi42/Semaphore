@@ -1,3 +1,4 @@
+using Semaphore.Core.Hooks;
 using Semaphore.Core.Processes;
 using Semaphore.Core.Terminal;
 using Semaphore.Core.Transcripts;
@@ -5,7 +6,7 @@ using Semaphore.Core.Transcripts;
 namespace Semaphore.Core.Sessions;
 
 /// <summary>Assemble toutes les sources (fichiers de session, claude agents, tmux, transcriptions) en <see cref="SessionView"/>.</summary>
-public sealed class SessionCatalog
+public sealed class SessionCatalog : IPendingProbe
 {
     private readonly SessionFileReader _files;
     private readonly AgentsClient _agents;
@@ -16,6 +17,7 @@ public sealed class SessionCatalog
     private readonly SubagentReader _subagents;
     private readonly SemOptions _options;
     private readonly JobStateReader? _jobs;
+    private readonly PendingStore? _pending;
 
     // Le tableau de bord et le panneau d'attache (fil de fond, qui peut survivre un instant à l'attache) lisent le catalogue ; AgentsClient et
     // TranscriptCache ne sont pas faits pour des lectures simultanées : les lectures sont sérialisées.
@@ -24,9 +26,10 @@ public sealed class SessionCatalog
     public SessionCatalog(
         SessionFileReader files, AgentsClient agents, ISessionBackend backend, IProcessTable processes,
         TranscriptLocator locator, TranscriptCache cache, SubagentReader subagents, SemOptions options,
-        JobStateReader? jobs = null)
+        JobStateReader? jobs = null, PendingStore? pending = null)
     {
         _jobs = jobs;
+        _pending = pending;
         _files = files;
         _agents = agents;
         _backend = backend;
@@ -240,8 +243,17 @@ public sealed class SessionCatalog
         var jobId = view.JobId ?? agent?.Id;
         var job = _jobs?.Read(jobId);
 
+        // Attentes : question à choix (transcription) et demande signalée par un hook, effacée dès que la transcription a avancé.
+        var live = view.State != SessionState.Finished;
+        var request = live ? _pending?.Load(view.SessionId) : null;
+        if (request != null && Advanced(request, stats, transcript)) request = null;
+
         return view with
         {
+            Choice = live ? stats?.PendingChoice : null,
+            Request = request,
+            Artifacts = stats is { Artifacts.Count: > 0 } ? stats.Artifacts.ToList() : [],
+            LastReply = stats?.LastAssistantText,
             JobId = jobId,
             Detail = job?.Detail,
             Needs = job?.Needs,
@@ -257,6 +269,59 @@ public sealed class SessionCatalog
             UpdatedAt = view.UpdatedAt ?? stats?.LastAt,
             TranscriptPath = transcript
         };
+    }
+
+    // ---- IPendingProbe : relecture ponctuelle, juste avant d'envoyer une réponse ------------------------------------------
+
+    public PendingChoice? CurrentChoice(string sessionId)
+    {
+        lock (_gate) return StateOf(sessionId)?.PendingChoice;
+    }
+
+    public PendingRequest? CurrentRequest(string sessionId)
+    {
+        lock (_gate)
+        {
+            var request = _pending?.Load(sessionId);
+            return request is null || Advanced(request, StateOf(sessionId), _locator.Find(sessionId)) ? null : request;
+        }
+    }
+
+    /// <summary>
+    /// La session a avancé depuis la demande : nouvelle entrée de la transcription principale, ou activité d'un sous-agent (sa demande de permission n'écrit
+    /// rien dans la transcription principale tant qu'il n'a pas fini).
+    /// </summary>
+    private static bool Advanced(PendingRequest request, TranscriptState? stats, string? transcript)
+    {
+        if (request.IsAnsweredBy(stats?.LastEntryAt)) return true;
+        if (transcript is null) return false;
+        try
+        {
+            var dir = TranscriptLocator.SubagentsDir(transcript);
+            if (!Directory.Exists(dir)) return false;
+            var threshold = (request.At + PendingRequest.Grace).UtcDateTime;
+            return Directory.EnumerateFiles(dir, "agent-*.jsonl").Any(f => File.GetLastWriteTimeUtc(f) > threshold);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    public void ClearRequest(string sessionId) => _pending?.Delete(sessionId);
+
+    private TranscriptState? StateOf(string sessionId)
+    {
+        var transcript = _locator.Find(sessionId);
+        if (transcript is null) return null;
+        try
+        {
+            return _cache.Get(transcript);
+        }
+        catch (Exception ex) when (ex is IOException or SemException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Nom enregistré par Claude : fichier de session et, pour une session bg, état du démon (source la plus récente).</summary>

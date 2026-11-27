@@ -78,6 +78,14 @@ public sealed record HostedSession
 /// <param name="Position">Rang voulu ; sans valeur, le premier rang libre à partir de 1 (0 est réservé au tableau de bord).</param>
 public sealed record HostedSessionSpec(string Group, string Title, string WorkingDirectory, IReadOnlyList<string> Command, int? Position = null);
 
+/// <summary>Touches que sem envoie à une session pour répondre à une question ou à une demande de permission.</summary>
+public enum SessionKey
+{
+    Enter,
+    Escape,
+    Down
+}
+
 /// <summary>
 /// Technique qui héberge les sessions Claude (tmux, puis l'hôte natif) : lister, créer, écrire une ligne, renommer, fermer,
 /// aller à une session, détacher. Les consommateurs (<c>SessionActions</c>, <c>SessionCatalog</c>, <c>ControlPost</c>) n'en
@@ -104,6 +112,9 @@ public interface ISessionBackend
 
     /// <summary>Tape le texte dans la session puis valide ; avec <paramref name="clearInputFirst"/>, vide d'abord la ligne de saisie.</summary>
     void WriteLine(string id, string text, bool clearInputFirst = false);
+
+    /// <summary>Envoie une touche (réponse à une question à choix ou à une boîte de permission) sans rien taper d'autre.</summary>
+    void SendKey(string id, SessionKey key);
 
     void Rename(string target, string title);
 

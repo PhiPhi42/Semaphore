@@ -2,6 +2,7 @@ using System.Text;
 using Semaphore.Cli.Commands;
 using Semaphore.Cli.Rendering;
 using Semaphore.Core;
+using Semaphore.Core.Setup;
 using Semaphore.Core.Sessions;
 using Semaphore.Core.Terminal;
 using Semaphore.Core.Usage;
@@ -28,7 +29,7 @@ public sealed class DashboardCommand : Command<DashboardSettings>
     private static readonly TimeSpan RefreshEvery = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan UsageRefreshEvery = TimeSpan.FromSeconds(20);
 
-    private enum Key { None, Quit, Go, New, Detail, Compact, Clear, Agents, Send, Close, Detach, QuitHard, Help }
+    private enum Key { None, Quit, Go, New, Detail, Compact, Clear, Agents, Send, Close, Detach, QuitHard, Help, Reply, Artifacts }
 
     private readonly SessionCatalog _catalog;
     private readonly SessionActions _actions;
@@ -37,6 +38,8 @@ public sealed class DashboardCommand : Command<DashboardSettings>
     private readonly SemOptions _options;
     private readonly ClaudePaths _paths;
     private readonly TimeProvider _time;
+    private readonly ReplyFlow _reply;
+    private bool _setupOffered; // la question « configurer Claude Code ? » n'est posée qu'une fois par lancement de sem
 
     // Instantané partagé entre la tâche de rafraîchissement (écriture) et l'interface (lecture), protégé par _lock.
     private readonly object _lock = new();
@@ -64,8 +67,10 @@ public sealed class DashboardCommand : Command<DashboardSettings>
 
     public DashboardCommand(
         SessionCatalog catalog, SessionActions actions, UsageIndex usage, DetailRenderer renderer,
-        SemOptions options, ClaudePaths paths, TimeProvider time, PreferencesStore prefs, SessionLauncher launcher, ControlPost control, RateLimitStore rates)
+        SemOptions options, ClaudePaths paths, TimeProvider time, PreferencesStore prefs, SessionLauncher launcher, ControlPost control, RateLimitStore rates,
+        ReplyFlow reply)
     {
+        _reply = reply;
         _rates = rates;
         _input = new InputAssembler(() => Console.KeyAvailable, () => Console.ReadKey(intercept: true));
         _control = control;
@@ -131,6 +136,7 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         _returnShortcut = _actions.ReturnShortcut();
         _actions.EnterAlternateScreen(); // backend natif : le shell retrouvera son écran à la sortie de sem
         _hostNotice = HostVersionNotice();
+        OfferSetup();
         AnsiConsole.Status().Start("Lecture des sessions…", _ => Reload(force: true));
         // Un échec du premier chargement n'empêche pas d'ouvrir le tableau : l'erreur est affichée.
         Console.CursorVisible = false;
@@ -492,6 +498,8 @@ public sealed class DashboardCommand : Command<DashboardSettings>
             'f' => Key.Close,
             'a' => Key.Agents,
             's' => Key.Send,
+            'r' => Key.Reply,
+            'o' => Key.Artifacts,
             _ => Key.None
         };
     }
@@ -569,7 +577,19 @@ public sealed class DashboardCommand : Command<DashboardSettings>
                 case Key.Detail:
                     AnsiConsole.Clear();
                     AnsiConsole.Write(_renderer.Show(session!, all: false));
+                    if (ReplyFlow.CanReply(session!))
+                    {
+                        // ⏎ dans le détail : répondre à la question ou à la demande de permission ; toute autre touche revient au tableau.
+                        AnsiConsole.MarkupLine("[grey]⏎ répondre · une autre touche pour revenir…[/]");
+                        if (Console.ReadKey(intercept: true).Key == ConsoleKey.Enter) return Reply(session!);
+                        break;
+                    }
                     Pause();
+                    break;
+                case Key.Reply:
+                    return Reply(session!);
+                case Key.Artifacts:
+                    _reply.OpenArtifact(session!);
                     break;
                 case Key.Agents:
                     AnsiConsole.Clear();
@@ -577,6 +597,12 @@ public sealed class DashboardCommand : Command<DashboardSettings>
                     Pause();
                     break;
                 case Key.Send:
+                    // Question en texte libre : la dernière réponse de Claude s'affiche au-dessus du champ de saisie (rien si la session travaille).
+                    if (session!.State != SessionState.Running && ReplyPreview.Panel(session.LastReply) is { } lastReply)
+                    {
+                        AnsiConsole.Clear();
+                        AnsiConsole.Write(lastReply);
+                    }
                     Prompt(session!, "Message à envoyer", text =>
                     {
                         if (WaitingGuard.Confirm(session!, yes: false)) _actions.Send(session!, text, allowWaiting: true);
@@ -615,6 +641,60 @@ public sealed class DashboardCommand : Command<DashboardSettings>
             Pause($"[red]✗ {Fmt.Safe(ex.Message)}[/]");
         }
         return false;
+    }
+
+    /// <summary>Réponse à une question à choix ou à une demande de permission ; vrai si l'attache qui suit (réponse dans la session) demande de quitter sem.</summary>
+    private bool Reply(SessionView session)
+    {
+        if (_reply.Reply(session) != ReplyOutcome.OpenSession) return false;
+        _actions.Go(session);
+        return AfterAttach();
+    }
+
+    // ---- configuration de Claude Code -----------------------------------------------------------------------------
+
+    /// <summary>
+    /// Au lancement : si la ligne d'état <c>sem statusline</c> ou les hooks <c>sem hook</c> manquent dans <c>settings.json</c>, propose de les ajouter (o oui · p plus tard · j ne plus
+    /// demander). Rien n'est écrit sans « o » ; un fichier invalide ou une ligne d'état étrangère n'est jamais touché. Une seule fois par lancement.
+    /// </summary>
+    private void OfferSetup()
+    {
+        if (_setupOffered) return;
+        _setupOffered = true;
+        try
+        {
+            var preferences = _prefs.Load();
+            var semPath = Environment.ProcessPath;
+            if (!preferences.AskSetup || !ClaudeSettingsFile.IsSemExecutable(semPath)) return; // « dotnet run » : le chemin ne serait pas celui de sem
+            var file = SetupCommand.SettingsFor(_paths, semPath!, _time);
+            var inspection = file.Inspect();
+            if (!SetupPrompt.ShouldAsk(preferences, inspection)) return;
+
+            AnsiConsole.Clear();
+            var choice = SetupPrompt.Ask(SetupPrompt.Question(inspection, file.Path), () => Console.ReadKey(intercept: true), () => Console.KeyAvailable, AnsiConsole.MarkupLine);
+            if (choice == SetupChoice.Never)
+            {
+                _prefs.Update(p => p with { AskSetup = false });
+                AnsiConsole.MarkupLine("[grey]Compris : la question ne sera plus posée (« sem setup » configure à tout moment).[/]");
+                Thread.Sleep(1200);
+                return;
+            }
+            if (choice != SetupChoice.Yes) return;
+
+            var result = file.Install();
+            foreach (var message in result.Messages)
+                AnsiConsole.MarkupLine(message.StartsWith('⚠') ? $"[yellow]{Fmt.Safe(message)}[/]" : Fmt.Safe(message));
+            if (result.Success && result.Changed)
+            {
+                AnsiConsole.MarkupLine($"[green]✓[/] {Fmt.Safe(file.Path)} mis à jour" + (result.BackupPath is null ? "." : $" (sauvegarde : {Fmt.Safe(result.BackupPath)})."));
+                AnsiConsole.MarkupLine($"[yellow]{Markup.Escape(SetupCommand.RestartNote)}[/]");
+            }
+            Pause();
+        }
+        catch (Exception ex) when (ex is SemException or IOException or InvalidOperationException)
+        {
+            // la configuration de Claude est un confort : jamais d'échec au lancement du tableau de bord
+        }
     }
 
     private void Prompt(SessionView session, string label, Action<string> send)

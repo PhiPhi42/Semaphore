@@ -118,6 +118,16 @@ public sealed class NativeSessionBackend : ISessionBackend, IAttachingBackend, I
     public void WriteLine(string id, string text, bool clearInputFirst = false) =>
         _client.Call(new HostRequest { Op = HostOps.WriteLine, Target = id, Text = text, ClearInput = clearInputFirst });
 
+    public void SendKey(string id, SessionKey key) => Write(id, KeyBytes(key));
+
+    /// <summary>Octets envoyés au pseudo-terminal : Entrée = CR, Échap = ESC, flèche bas = <c>ESC [ B</c> (Claude Code comprend aussi la forme <c>ESC O B</c>).</summary>
+    public static byte[] KeyBytes(SessionKey key) => key switch
+    {
+        SessionKey.Enter => "\r"u8.ToArray(),
+        SessionKey.Escape => "\u001b"u8.ToArray(),
+        _ => "\u001b[B"u8.ToArray()
+    };
+
     /// <summary>Octets bruts (touches) vers la session.</summary>
     public void Write(string id, ReadOnlySpan<byte> data) =>
         _client.Call(new HostRequest { Op = HostOps.Write, Target = id, Data = Convert.ToBase64String(data) });
