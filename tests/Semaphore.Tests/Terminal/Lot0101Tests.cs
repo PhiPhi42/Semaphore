@@ -17,11 +17,24 @@ public class Lot0101Tests
 
     private static ConsoleKeyInfo Key(char c, ConsoleKey key = default) => new(c, key, false, false, false);
 
-    private static ExitChoice Ask(int sessions, int working, params ConsoleKeyInfo[] keys)
+    /// <summary>Clavier simulé : des touches en attente avant la question, et celles que l'utilisateur tape à chaque affichage de la question.</summary>
+    private sealed class Keyboard
     {
-        var queue = new Queue<ConsoleKeyInfo>(keys);
-        return ExitPrompt.Ask(sessions, working, () => queue.Count > 0 ? queue.Dequeue() : throw new InvalidOperationException("plus de touches"), _ => { });
+        internal readonly Queue<ConsoleKeyInfo> Pending = new();
+        internal int Questions;
+        internal Func<int, ConsoleKeyInfo[]> Typed = _ => [];
+
+        internal ExitChoice Run(int sessions = 3, int working = 0) => ExitPrompt.Ask(sessions, working,
+            () => Pending.Count > 0 ? Pending.Dequeue() : throw new InvalidOperationException("plus de touches"),
+            () => Pending.Count > 0,
+            _ =>
+            {
+                Questions++;
+                foreach (var key in Typed(Questions)) Pending.Enqueue(key);
+            });
     }
+
+    private static ExitChoice Ask(int sessions, int working, params ConsoleKeyInfo[] keys) => new Keyboard { Typed = _ => keys }.Run(sessions, working);
 
     [Fact]
     public void Entree_ou_g_gardent_les_sessions_par_defaut()
@@ -40,6 +53,47 @@ public class Lot0101Tests
     }
 
     [Fact]
+    public void Des_touches_tapees_d_avance_ou_collees_avant_la_question_sont_ignorees()
+    {
+        var keyboard = new Keyboard { Typed = _ => [Key('g', ConsoleKey.G)] };
+        foreach (var c in "ttt\r") keyboard.Pending.Enqueue(Key(c, c == 't' ? ConsoleKey.T : ConsoleKey.Enter));
+
+        Assert.Equal(ExitChoice.Keep, keyboard.Run()); // les « t » en attente n'arrêtent rien : vidés avant la question
+        Assert.Equal(1, keyboard.Questions);
+    }
+
+    [Fact]
+    public void Un_t_au_milieu_d_une_rafale_est_ignore_et_la_question_est_reposee()
+    {
+        var keyboard = new Keyboard
+        {
+            Typed = n => n == 1
+                ? [Key('t', ConsoleKey.T), Key('e', ConsoleKey.E), Key('x', ConsoleKey.X)] // collage « tex… » : « t » suivi d'autres touches
+                : [Key('g', ConsoleKey.G)]
+        };
+
+        Assert.Equal(ExitChoice.Keep, keyboard.Run());
+        Assert.Equal(2, keyboard.Questions);
+    }
+
+    [Fact]
+    public void Alt_t_et_Ctrl_t_n_arretent_rien_et_un_t_seul_l_arrete()
+    {
+        Assert.Equal(ExitChoice.Keep, Ask(3, 0, new ConsoleKeyInfo('t', ConsoleKey.T, false, true, false))); // Alt+t, puis plus de touches : garder
+        Assert.Equal(ExitChoice.Keep, Ask(3, 0, new ConsoleKeyInfo('t', ConsoleKey.T, false, false, true))); // Ctrl+t
+        Assert.Equal(ExitChoice.StopAll, Ask(3, 0, Key('T', ConsoleKey.T)));
+    }
+
+    [Fact]
+    public void Une_fin_de_fichier_garde_tout_sans_boucler()
+    {
+        var keyboard = new Keyboard { Typed = _ => [default(ConsoleKeyInfo)] };
+
+        Assert.Equal(ExitChoice.Keep, keyboard.Run());
+        Assert.Equal(1, keyboard.Questions);
+    }
+
+    [Fact]
     public void Sans_terminal_pour_repondre_rien_n_est_detruit()
     {
         Assert.Equal(ExitChoice.Keep, Ask(3, 0)); // la lecture échoue : on garde
@@ -49,7 +103,7 @@ public class Lot0101Tests
     public void La_question_indique_le_nombre_de_sessions_et_celles_qui_travaillent()
     {
         var asked = new List<string>();
-        ExitPrompt.Ask(3, 2, () => Key('\r', ConsoleKey.Enter), asked.Add);
+        ExitPrompt.Ask(3, 2, () => Key('\r', ConsoleKey.Enter), () => false, asked.Add);
 
         var plain = Markup.Remove(Assert.Single(asked));
         Assert.Equal("Quitter sem : ⏎/g garder les 3 sessions (2 au travail) en arrière-plan · t tout arrêter · Échap annuler", plain);
@@ -66,6 +120,8 @@ public class Lot0101Tests
         Assert.Contains("reprenables", stopped, StringComparison.Ordinal);
         Assert.Contains("claude --resume", stopped, StringComparison.Ordinal);
         Assert.Contains("ne s'est pas arrêté", ExitPrompt.Message(ExitChoice.StopAll, 2, HostStopResult.Timeout), StringComparison.Ordinal);
+        Assert.Equal("sem quitté — l'hôte s'était déjà arrêté.", ExitPrompt.Message(ExitChoice.StopAll, 2, HostStopResult.NoHost));
+        Assert.Contains("garder les sessions", Markup.Remove(ExitPrompt.Question(-1, 0)), StringComparison.Ordinal); // nombre inconnu
     }
 
     [Fact]
@@ -113,6 +169,23 @@ public class Lot0101Tests
         Assert.Equal(0, code);
         Assert.Equal(["Aucun hôte en cours."], output);
         Assert.Equal((0, 0), (host.Stops, confirmations));
+    }
+
+    [Fact]
+    public void Un_nombre_de_sessions_inconnu_demande_aussi_confirmation_et_le_dossier_est_rappele_sans_hote()
+    {
+        var unknown = new FakeHost(new HostStatus("0.8.0", 10, -1));
+        var (code, output, confirmations) = Stop(unknown);
+        Assert.Equal((0, 1, 1), (code, confirmations, unknown.Stops));
+        Assert.Contains("sessions fermées", output.Single(), StringComparison.Ordinal);
+
+        var messages = new List<string>();
+        HostStopper.Run(new FakeHost(null), yes: false, interactive: true, confirm: _ => true, write: messages.Add, scope: " (dossier /tmp/x)");
+        Assert.Equal(["Aucun hôte en cours (dossier /tmp/x)."], messages);
+
+        var gone = new FakeHost(new HostStatus("0.10.1", 10, 1), HostStopResult.NoHost);
+        var (_, goneOutput, _) = Stop(gone, yes: true);
+        Assert.Equal(["L'hôte s'était déjà arrêté."], goneOutput); // distinct de « Hôte arrêté »
     }
 
     [Fact]
@@ -202,6 +275,36 @@ public class Lot0101Tests
     }
 
     [Fact]
+    public void Un_hote_d_un_autre_protocole_est_signale_avec_un_nombre_de_sessions_inconnu_et_peut_etre_arrete()
+    {
+        using var harness = new HostHarness();
+        harness.Backend.Create(harness.Spec("a"));
+        // Ping et arrêt passent entre protocoles ; le reste est refusé : un client d'un autre protocole voit l'hôte et peut l'arrêter (passage depuis une ancienne version).
+        var ping = harness.Client.TryCall(new HostRequest { V = HostProtocol.Version + 1, Op = HostOps.Ping });
+        Assert.True(ping!.Ok);
+        Assert.Equal("test", ping.HostVersion);
+        Assert.False(harness.Client.TryCall(new HostRequest { V = HostProtocol.Version + 1, Op = HostOps.List })!.Ok);
+
+        var shutdown = harness.Client.TryCall(new HostRequest { V = HostProtocol.Version + 1, Op = HostOps.Shutdown });
+
+        Assert.True(shutdown!.Ok);
+        harness.WaitStopped();
+    }
+
+    [Fact]
+    public void Le_delai_de_l_arret_est_borne_et_se_signale()
+    {
+        using var harness = new HostHarness();
+        var slow = new NativeSessionBackend(new HostClient(harness.SocketPath));
+
+        // un délai nul : l'hôte n'a pas le temps de s'arrêter avant l'échéance, ou s'arrête vite ; dans les deux cas l'appel rend la main sans exception
+        var result = slow.Stop(TimeSpan.Zero);
+
+        Assert.True(result is HostStopResult.Timeout or HostStopResult.Stopped);
+        harness.WaitStopped();
+    }
+
+    [Fact]
     public void Sans_hote_le_statut_est_vide_et_rien_n_est_demarre()
     {
         var dir = TestChild.NewTempDir();
@@ -218,6 +321,44 @@ public class Lot0101Tests
 
         Assert.Null(new SessionActions(new TmuxSessionBackend(new FakeTmux()), options).HostLifecycle);
         Assert.NotNull(new SessionActions(new NativeSessionBackend(new HostClient(Path.Combine(TestChild.NewTempDir(), "h.sock"))), options).HostLifecycle);
+    }
+
+    // ---- win32-input-mode (?9001) : jamais laissé actif au shell ----
+
+    [Fact]
+    public void La_remise_a_zero_des_modes_coupe_le_win32_input_mode_et_garde_la_fin_attendue()
+    {
+        Assert.Contains("\u001b[?9001l", AttachClient.ResetModes, StringComparison.Ordinal);
+        Assert.EndsWith("\u001b[?25h\u001b]0;sem\u0007", AttachClient.ResetModes, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Chaque_attache_ecrit_la_remise_a_zero_du_win32_input_mode_meme_si_la_session_l_avait_active()
+    {
+        var terminal = new FakeTerminal();
+        var channel = new FakeChannel();
+        HostedSession[] sessions = [new() { Id = "s1", Target = "sem:1", Group = "sem", Position = 1, Title = "Alpha", Pid = 101 }];
+        var run = new RunningAttach(new AttachClient(terminal, () => channel, () => sessions), "sem:1");
+        TextCollector.Eventually(() => channel.Requests.Count >= 3, "attache");
+        channel.Output("\u001b[?9001h"); // le conhost de la session active le mode et la sortie est relayée au terminal du client
+        TextCollector.Eventually(() => terminal.Output.Contains("\u001b[?9001h", StringComparison.Ordinal), "sortie relayée");
+        channel.Event(HostEvent.Closed);
+        _ = run.Result;
+
+        var output = terminal.Output;
+        Assert.True(output.LastIndexOf("\u001b[?9001l", StringComparison.Ordinal) > output.IndexOf("\u001b[?9001h", StringComparison.Ordinal),
+            "le mode est coupé après avoir été activé par la session");
+    }
+
+    [Fact]
+    public void La_sortie_definitive_et_les_sorties_anormales_coupent_le_win32_input_mode()
+    {
+        Assert.Contains("\u001b[?1049l", ConsoleAttachTerminal.LeaveAlternateScreenSequence, StringComparison.Ordinal);
+        Assert.Contains("\u001b[?9001l", ConsoleAttachTerminal.LeaveAlternateScreenSequence, StringComparison.Ordinal); // sortie définitive (Ctrl+b d, q, tout arrêter)
+        Assert.Contains("\u001b[?9001l", ConsoleAttachTerminal.EmergencySequence, StringComparison.Ordinal);            // SIGTERM, exception non gérée
+        Assert.Contains("\u001b[?9001l", DashboardCommand.RestoreSequence(alternateScreen: false), StringComparison.Ordinal); // Ctrl+C, ProcessExit
+        Assert.DoesNotContain("\u001b[?1049l", DashboardCommand.RestoreSequence(alternateScreen: false), StringComparison.Ordinal);
+        Assert.Contains("\u001b[?1049l", DashboardCommand.RestoreSequence(alternateScreen: true), StringComparison.Ordinal);
     }
 
     // ---- Ctrl+b d : l'écran alternatif reste à l'appelant quand il le demande ----

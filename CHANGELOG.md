@@ -10,6 +10,12 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), ver
 - **`sem host stop`** (alias visible `sem stop`) : arrête l'hôte natif et ses sessions, avec confirmation s'il en reste (`--yes` pour la passer ; sans terminal, `--yes` est exigé) ; « Aucun hôte en cours. » sinon. À faire avant `dotnet tool update` : sous Windows, le processus de l'hôte garde ouverts les fichiers de l'outil (`.dotnet\tools\.store\semaphore.tool\<version>`) et la mise à jour échoue avec « Access to the path … is denied ». Voir le README.
 - Le tableau de bord signale un hôte encore actif lancé par une autre version de sem (« hôte 0.8.0 encore actif (sem 0.10.1) : sem host stop pour passer à la nouvelle version »).
 
+### Corrigé
+- **Après avoir quitté sem sous Windows Terminal, le shell recevait les touches en win32-input-mode** (`ESC[72;0;0;1;0;1_` pour une flèche), jusqu'à l'ouverture d'un nouvel onglet : le conhost d'une session hébergée active `ESC[?9001h`, la sortie est relayée telle quelle au terminal du client et sem ne le coupait jamais. `ESC[?9001l` est maintenant écrit à la fin de chaque attache (`ResetModes`), à la sortie définitive (écran du shell rétabli) et sur les sorties anormales (SIGTERM, Ctrl+C, exception non gérée, fermeture).
+- La question de sortie ne peut plus tout arrêter par accident : touches tapées d'avance ou collées vidées avant la question, `t` accepté seulement seul (ni Alt, ni Ctrl, aucune touche en attente derrière) sinon ignoré et question reposée, fin de fichier = garder.
+- `sem host stop` peut arrêter un hôte d'un autre protocole (ping et arrêt acceptés quel que soit le protocole, nombre de sessions « inconnu » signalé) ; un hôte qui ne répond pas comme prévu est quand même proposé à l'arrêt en quittant. Le délai de 15 s couvre aussi les échanges avec l'hôte ; connexion coupée pendant l'arrêt = on attend sa fin ; pid réutilisé ou accès refusé gérés ; « hôte déjà arrêté » est distinct de « hôte arrêté ».
+- `sem go` / `sem new` : écran du shell rétabli si la question ou le retour à la session échoue, ou sur Ctrl+C / SIGTERM ; l'indication des sessions « au travail » ne retarde plus la question.
+
 ### Modifié
 - `NativeSessionBackend` implémente `IHostLifecycle` (`Status` : version, pid, sessions en vie ; `Stop` : arrêt et attente de la fin du processus, délai borné). `AttachClient` peut laisser l'écran alternatif à l'appelant à `Ctrl+b d` (`leaveAlternateScreenOnQuit`) : le backend natif le fait pour poser la question avant de rendre son écran au shell.
 

@@ -14,23 +14,32 @@ public static class AttachFlow
 {
     public static int Continue(SessionActions actions, DashboardCommand dashboard, CancellationToken cancellation)
     {
-        while (actions.TakeAttachResult() is { } result)
+        using var guard = dashboard.GuardTerminal(); // Ctrl+C, SIGTERM ou exception pendant la question : écran du shell rétabli
+        try
         {
-            if (result.QuitRequested)
+            while (actions.TakeAttachResult() is { } result)
             {
-                // Ctrl+b d : avec des sessions en cours, on demande si on garde l'hôte ou si on arrête tout (écran alternatif encore actif) ; Échap : retour à la session.
-                if (dashboard.ConfirmQuit(clearScreen: true))
+                if (result.QuitRequested)
                 {
-                    actions.LeaveAlternateScreen();
-                    dashboard.PrintExitMessage();
-                    return 0;
+                    // Ctrl+b d : avec des sessions en cours, on demande si on garde l'hôte ou si on arrête tout (écran alternatif encore actif) ; Échap : retour à la session.
+                    if (dashboard.ConfirmQuit(clearScreen: true))
+                    {
+                        actions.LeaveAlternateScreen();
+                        dashboard.PrintExitMessage();
+                        return 0;
+                    }
+                    if (!dashboard.ReturnToSession(result.Target)) return dashboard.RunLocal(inner: false, cancellation);
+                    continue;
                 }
-                if (!dashboard.ReturnToSession(result.Target)) return dashboard.RunLocal(inner: false, cancellation);
-                continue;
+                if (result.Message is { } message) AnsiConsole.MarkupLine($"[yellow]{Markup.Escape(message)}[/]");
+                return dashboard.RunLocal(inner: false, cancellation);
             }
-            if (result.Message is { } message) AnsiConsole.MarkupLine($"[yellow]{Markup.Escape(message)}[/]");
-            return dashboard.RunLocal(inner: false, cancellation);
+            return 0;
         }
-        return 0;
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            actions.LeaveAlternateScreen(); // l'écran alternatif ne doit pas rester actif si la question ou le retour échouent
+            throw;
+        }
     }
 }

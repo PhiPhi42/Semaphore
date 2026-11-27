@@ -15,23 +15,26 @@ public static class HostStopper
     /// <param name="confirm">Demande confirmation (réponse oui/non) ; non appelée avec <paramref name="yes"/>.</param>
     /// <param name="interactive">Un terminal peut répondre ; sans lui, des sessions en cours exigent <c>--yes</c>.</param>
     /// <param name="write">Affichage (markup Spectre).</param>
-    public static int Run(IHostLifecycle host, bool yes, bool interactive, Func<string, bool> confirm, Action<string> write)
+    /// <param name="scope">Précision ajoutée au message « aucun hôte » (le dossier, avec <c>--dir</c>).</param>
+    public static int Run(IHostLifecycle host, bool yes, bool interactive, Func<string, bool> confirm, Action<string> write, string scope = "")
     {
         var status = host.Status();
         if (status is null)
         {
-            write("Aucun hôte en cours.");
+            write($"Aucun hôte en cours{scope}.");
             return 0;
         }
 
-        if (status.Sessions > 0 && !yes)
+        var some = status.Sessions != 0; // un nombre inconnu (hôte d'un autre protocole, négatif) demande aussi confirmation
+        var count = status.Sessions < 0 ? "ses sessions" : $"ses {status.Sessions} session(s)";
+        if (some && !yes)
         {
             if (!interactive)
             {
-                write($"[yellow]{status.Sessions} session(s) tournent : confirme avec --yes (aucun terminal pour demander).[/]");
+                write($"[yellow]Des sessions tournent : confirme avec --yes (aucun terminal pour demander).[/]");
                 return 1;
             }
-            var question = $"Arrêter l'hôte et ses {status.Sessions} session(s) ? Les conversations restent reprenables.";
+            var question = $"Arrêter l'hôte et {count} ? Les conversations restent reprenables.";
             if (!confirm(question))
             {
                 write("Annulé : l'hôte continue.");
@@ -42,14 +45,14 @@ public static class HostStopper
         switch (host.Stop())
         {
             case HostStopResult.NoHost:
-                write("Aucun hôte en cours.");
+                write("L'hôte s'était déjà arrêté.");
                 return 0;
             case HostStopResult.Timeout:
                 write("[red]✗[/] L'hôte ne s'est pas arrêté dans le délai (voir ~/.cache/semaphore/host.log).");
                 return 1;
             default:
-                write(status.Sessions > 0
-                    ? $"[green]✓[/] Hôte arrêté ({status.Sessions} session(s) fermée(s)). Les conversations restent reprenables : « sem go <session> » les rouvre (claude --resume)."
+                write(some
+                    ? $"[green]✓[/] Hôte arrêté ({(status.Sessions < 0 ? "sessions fermées" : $"{status.Sessions} session(s) fermée(s)")}). Les conversations restent reprenables : « sem go <session> » les rouvre (claude --resume)."
                     : "[green]✓[/] Hôte arrêté.");
                 return 0;
         }
@@ -59,7 +62,8 @@ public static class HostStopper
     public static IHostLifecycle ForUser(string? dir = null) => NativeSessionBackend.ForUser(null, HostPaths.For(dir));
 
     public static int RunInConsole(bool yes, string? dir = null) =>
-        Run(ForUser(dir), yes, interactive: !Console.IsInputRedirected, confirm: q => AnsiConsole.Confirm(Markup.Escape(q), defaultValue: false), write: AnsiConsole.MarkupLine);
+        Run(ForUser(dir), yes, interactive: !Console.IsInputRedirected, confirm: q => AnsiConsole.Confirm(Markup.Escape(q), defaultValue: false), write: AnsiConsole.MarkupLine,
+            scope: dir is null ? "" : $" (dossier {Markup.Escape(dir)})");
 }
 
 public sealed class StopSettings : CommandSettings

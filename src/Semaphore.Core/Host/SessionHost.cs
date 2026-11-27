@@ -239,7 +239,8 @@ public sealed class SessionHost : IDisposable
     /// <summary>Traite une requête ; null quand la réponse a déjà été écrite (attach : elle doit précéder la sortie).</summary>
     internal HostResponse? Handle(HostRequest request, HostConnection connection)
     {
-        if (request.V != HostProtocol.Version)
+        // Ping et arrêt restent possibles entre versions de protocole : on peut toujours savoir quelle version tourne et arrêter l'hôte pour passer à la nouvelle.
+        if (request.V != HostProtocol.Version && request.Op is not (HostOps.Ping or HostOps.Shutdown))
             return Refused(HostProtocol.VersionMismatchCode,
                 $"Version de protocole incompatible : l'hôte parle la version {HostProtocol.Version}, ce client la version {request.V}. " +
                 "Mets sem à jour des deux côtés, puis arrête l'hôte (fermer ses sessions suffit : il s'éteint seul après quelques secondes).");

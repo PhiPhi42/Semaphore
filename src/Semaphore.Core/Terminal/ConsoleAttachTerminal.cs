@@ -18,6 +18,14 @@ public sealed class ConsoleAttachTerminal : IAttachTerminal
 
     private bool _alternateScreen;
 
+    internal const string EnterAlternateScreenSequence = "\u001b[?1049h";
+
+    /// <summary>Sortie définitive de sem : écran du shell rétabli, et entrée en win32-input-mode coupée (sinon le shell reçoit des touches illisibles).</summary>
+    internal const string LeaveAlternateScreenSequence = "\u001b[?1049l" + AttachClient.Win32InputOff;
+
+    /// <summary>Remise en état à la réception de SIGTERM ou d'une exception non gérée : marge de défilement pleine, win32-input-mode coupé.</summary>
+    internal const string EmergencySequence = "\u001b[r" + AttachClient.Win32InputOff;
+
     public bool AlternateScreen
     {
         get => _alternateScreen;
@@ -25,7 +33,7 @@ public sealed class ConsoleAttachTerminal : IAttachTerminal
         {
             if (value == _alternateScreen) return;
             _alternateScreen = value;
-            Write(System.Text.Encoding.UTF8.GetBytes(value ? "\u001b[?1049h" : "\u001b[?1049l"));
+            Write(System.Text.Encoding.UTF8.GetBytes(value ? EnterAlternateScreenSequence : LeaveAlternateScreenSequence));
         }
     }
 
@@ -39,7 +47,7 @@ public sealed class ConsoleAttachTerminal : IAttachTerminal
         {
             try
             {
-                Write("\u001b[r"u8);
+                Write(System.Text.Encoding.UTF8.GetBytes(EmergencySequence));
                 AlternateScreen = false;
             }
             catch (Exception ex) when (ex is IOException or ObjectDisposedException)

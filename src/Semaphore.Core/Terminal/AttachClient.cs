@@ -68,10 +68,17 @@ public sealed record AttachResult(AttachExit Exit, string Target, string? Messag
 public sealed class AttachClient
 {
     /// <summary>Souris (1000, 1002, 1003, 1006), collage entre crochets (2004), suivi du focus (1004), protocoles clavier (kitty : dépile et remet à zéro
-    /// les drapeaux ; modifyOtherKeys à 0), curseur visible, puis titre « sem ». Pas de 1049 ici : quitter l'écran alternatif
+    /// les drapeaux ; modifyOtherKeys à 0), win32-input-mode coupé (<see cref="Win32InputOff"/>), curseur visible, puis titre « sem ». Pas de 1049 ici : quitter l'écran alternatif
     /// est l'affaire de <see cref="Run"/>, à la sortie définitive seulement (voir <see cref="AfterReset"/>).</summary>
     internal const string ResetModes =
-        "\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?2004l\u001b[?1004l\u001b[<9u\u001b[=0u\u001b[>4;0m\u001b[?25h\u001b]0;sem\u0007";
+        "\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?2004l\u001b[?1004l" + Win32InputOff + "\u001b[<9u\u001b[=0u\u001b[>4;0m\u001b[?25h\u001b]0;sem\u0007";
+
+    /// <summary>
+    /// Fin du mode d'entrée « win32-input-mode » de Windows Terminal (<c>?9001</c>) : le conhost d'une session hébergée l'active (<c>ESC[?9001h</c>, relayé tel quel
+    /// au terminal du client) et sem ne le coupait jamais ; le shell recevait ensuite les touches sous forme de <c>ESC[72;0;0;1;0;1_</c> jusqu'à l'ouverture
+    /// d'un nouvel onglet. Remis à zéro à la fin de chaque attache, à la sortie définitive et sur les sorties anormales.
+    /// </summary>
+    internal const string Win32InputOff = "\u001b[?9001l";
 
     internal const string AfterReset = "\u001b[?1049h";
 

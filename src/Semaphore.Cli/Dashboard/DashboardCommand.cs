@@ -122,12 +122,7 @@ public sealed class DashboardCommand : Command<DashboardSettings>
     public int RunLocal(bool inner, CancellationToken cancellationToken)
     {
         _inner = inner;
-        Console.CancelKeyPress += (_, _) => { Console.Out.Write(MouseDecoder.Disable + "\u001b[?7h"); Console.CursorVisible = true; };
-        // Tué par SIGTERM ou fermé : souris, curseur et retour à la ligne automatique rétablis (le terminal du shell ne doit pas en garder la trace).
-        EventHandler restore = (_, _) => RestoreTerminal();
-        UnhandledExceptionEventHandler crash = (_, _) => RestoreTerminal();
-        AppDomain.CurrentDomain.ProcessExit += restore;
-        AppDomain.CurrentDomain.UnhandledException += crash;
+        using var guard = GuardTerminal();
         _density = _prefs.Load().Density;
         _actions.RefreshTmuxChrome(); // noms de fenêtres + barre d'état dès le lancement
         _returnShortcut = _actions.ReturnShortcut();
@@ -155,8 +150,6 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         }
         finally
         {
-            AppDomain.CurrentDomain.ProcessExit -= restore;
-            AppDomain.CurrentDomain.UnhandledException -= crash;
             Console.CursorVisible = true;
             _usage.Flush();
             _actions.LeaveAlternateScreen(); // sortie définitive : le shell retrouve son écran (backend natif)
@@ -182,12 +175,12 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         }
         catch (SemException)
         {
-            return true; // hôte injoignable : rien à garder ni à arrêter
+            status = new HostStatus("?", 0, -1); // un hôte est là mais ne répond pas comme prévu : on propose quand même de le garder ou de l'arrêter
         }
         if (status is null || status.Sessions == 0) return true;
 
         if (clearScreen) AnsiConsole.Clear();
-        var choice = ExitPrompt.Ask(status.Sessions, CountWorking(), () => Console.ReadKey(intercept: true), AnsiConsole.MarkupLine);
+        var choice = ExitPrompt.Ask(status.Sessions, CountWorking(), () => Console.ReadKey(intercept: true), () => Console.KeyAvailable, AnsiConsole.MarkupLine);
         if (choice == ExitChoice.Cancel) return false;
         HostStopResult? stop = null;
         if (choice == ExitChoice.StopAll)
@@ -224,29 +217,18 @@ public sealed class DashboardCommand : Command<DashboardSettings>
             _actions.GoToWindow(target);
             return true;
         }
-        catch (SemException)
+        catch (SemException ex)
         {
+            Pause($"[yellow]Retour à la session impossible : {Fmt.Safe(ex.Message)} Retour au tableau de bord.[/]");
             return false;
         }
     }
 
-    // Sessions qui travaillent (en cours ou en attente d'une réponse) : d'après le dernier chargement du tableau de bord, sinon une lecture.
+    // Sessions qui travaillent (en cours ou en attente d'une réponse) : d'après le dernier chargement du tableau de bord, jamais une nouvelle lecture (la question
+    // ne doit pas attendre) ; sans chargement (sem go), l'indication est omise.
     private int CountWorking()
     {
-        IReadOnlyList<SessionView> sessions;
-        lock (_lock) sessions = _sessions;
-        if (sessions.Count == 0)
-        {
-            try
-            {
-                sessions = _catalog.Load();
-            }
-            catch (Exception ex) when (ex is SemException or IOException)
-            {
-                return 0; // indication facultative
-            }
-        }
-        return sessions.Count(s => s.InTmux && s.State is SessionState.Running or SessionState.WaitingInput);
+        lock (_lock) return _sessions.Count(s => s.InTmux && s.State is SessionState.Running or SessionState.WaitingInput);
     }
 
     private string? HostVersionNotice()
@@ -263,11 +245,41 @@ public sealed class DashboardCommand : Command<DashboardSettings>
 
     // ---- boucle Live ---------------------------------------------------------------------------------------------
 
-    private static void RestoreTerminal()
+    /// <summary>
+    /// Tué (Ctrl+C, SIGTERM, fermeture) ou en échec : souris, curseur, retour à la ligne automatique et, avec le backend natif, écran alternatif sont rétablis
+    /// (le terminal du shell ne doit pas en garder la trace). À garder jusqu'à la sortie, y compris entre une attache et le tableau de bord (<c>sem go</c>).
+    /// </summary>
+    public IDisposable GuardTerminal()
+    {
+        var alternateScreen = _actions.HostLifecycle is not null;
+        ConsoleCancelEventHandler cancel = (_, _) => RestoreTerminal(alternateScreen);
+        EventHandler exit = (_, _) => RestoreTerminal(alternateScreen);
+        UnhandledExceptionEventHandler crash = (_, _) => RestoreTerminal(alternateScreen);
+        Console.CancelKeyPress += cancel;
+        AppDomain.CurrentDomain.ProcessExit += exit;
+        AppDomain.CurrentDomain.UnhandledException += crash;
+        return new Guard(() =>
+        {
+            Console.CancelKeyPress -= cancel;
+            AppDomain.CurrentDomain.ProcessExit -= exit;
+            AppDomain.CurrentDomain.UnhandledException -= crash;
+        });
+    }
+
+    private sealed class Guard(Action release) : IDisposable
+    {
+        public void Dispose() => release();
+    }
+
+    /// <summary>Remise en état du terminal : souris coupée, retour à la ligne automatique, curseur, win32-input-mode coupé et, avec le backend natif, écran du shell.</summary>
+    public static string RestoreSequence(bool alternateScreen) =>
+        MouseDecoder.Disable + "\u001b[?7h\u001b[?25h\u001b[?9001l" + (alternateScreen ? "\u001b[?1049l" : "");
+
+    private static void RestoreTerminal(bool alternateScreen)
     {
         try
         {
-            Console.Out.Write(MouseDecoder.Disable + "\u001b[?7h\u001b[?25h");
+            Console.Out.Write(RestoreSequence(alternateScreen));
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException)
         {

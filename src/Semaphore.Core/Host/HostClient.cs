@@ -183,7 +183,8 @@ public sealed class HostClient
     }
 
     /// <summary>Envoie la requête et renvoie la réponse, succès ou refus (<see cref="HostResponse.Ok"/>) ; null si l'hôte est injoignable et non démarré.</summary>
-    public HostResponse? TryCall(HostRequest request, bool autoStart = false)
+    /// <param name="replyTimeout">Attente maximale de la réponse (30 s par défaut).</param>
+    public HostResponse? TryCall(HostRequest request, bool autoStart = false, TimeSpan? replyTimeout = null)
     {
         // Un hôte qui s'éteint (inactivité) refuse ou coupe : on laisse la socket disparaître puis on relance un hôte, quelques fois.
         for (var attempt = 0; ; attempt++)
@@ -203,7 +204,7 @@ public sealed class HostClient
             {
                 try
                 {
-                    channel.ReceiveTimeout = ReplyTimeout;
+                    channel.ReceiveTimeout = replyTimeout ?? ReplyTimeout;
                     channel.Send(request);
                     var response = channel.ReadResponse();
                     if (response.Code == HostProtocol.StoppingCode && retry)

@@ -175,40 +175,102 @@ public sealed class NativeSessionBackend : ISessionBackend, IAttachingBackend, I
         var ping = _client.TryCall(new HostRequest { Op = HostOps.Ping });
         if (ping is null) return null;
         if (!ping.Ok) throw new SemException(ping.Error ?? "L'hôte de sessions a refusé la demande.");
-        var sessions = List().Count(s => !s.IsDashboard() && !s.Exited);
+        int sessions;
+        try
+        {
+            sessions = List().Count(s => !s.IsDashboard() && !s.Exited);
+        }
+        catch (SemException)
+        {
+            sessions = -1; // hôte d'un autre protocole : présent, mais on ne peut pas lire ses sessions
+        }
         return new HostStatus(ping.HostVersion ?? "?", ping.HostPid ?? 0, sessions);
     }
 
     public HostStopResult Stop(TimeSpan? timeout = null)
     {
-        var ping = _client.TryCall(new HostRequest { Op = HostOps.Ping });
-        if (ping is null) return HostStopResult.NoHost;
-        var pid = ping.HostPid ?? 0;
-        var response = _client.TryCall(new HostRequest { Op = HostOps.Shutdown });
+        var deadline = DateTime.UtcNow + (timeout ?? DefaultStopTimeout); // le délai couvre aussi les échanges avec l'hôte
+        TimeSpan Remaining() => TimeSpan.FromTicks(Math.Max(TimeSpan.TicksPerSecond, (deadline - DateTime.UtcNow).Ticks));
+
+        var pid = 0;
+        try
+        {
+            var ping = _client.TryCall(new HostRequest { Op = HostOps.Ping }, replyTimeout: Remaining());
+            if (ping is null) return HostStopResult.NoHost;
+            pid = ping.HostPid ?? 0;
+        }
+        catch (SemException)
+        {
+            // un hôte est là mais ne répond pas au ping : on tente quand même l'arrêt
+        }
+        var started = StartTimeOf(pid);
+
+        HostResponse? response = null;
+        try
+        {
+            response = _client.TryCall(new HostRequest { Op = HostOps.Shutdown }, replyTimeout: Remaining());
+        }
+        catch (SemException)
+        {
+            // connexion coupée pendant l'arrêt : l'hôte s'arrête, on attend sa fin
+        }
         if (response is { Ok: false }) throw new SemException(response.Error ?? "L'hôte de sessions a refusé l'arrêt.");
 
-        var deadline = DateTime.UtcNow + (timeout ?? DefaultStopTimeout);
         while (true)
         {
-            if (!HostClient.CanConnect(_client.SocketPath) && !IsAlive(pid)) return HostStopResult.Stopped;
+            if (!HostClient.CanConnect(_client.SocketPath) && !IsAlive(pid, started)) return HostStopResult.Stopped;
             if (DateTime.UtcNow >= deadline) return HostStopResult.Timeout;
             Thread.Sleep(StopPoll);
         }
     }
 
+    private static DateTime? StartTimeOf(int pid)
+    {
+        if (pid <= 0 || pid == Environment.ProcessId) return null;
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            return process.StartTime;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
     // Le processus de l'hôte a-t-il réellement disparu ? (la socket fermée ne suffit pas : le processus peut encore tenir les fichiers de l'outil.)
-    // Un hôte dans le processus courant (tests) n'est pas observable ainsi.
-    private static bool IsAlive(int pid)
+    // Un hôte dans le processus courant (tests) n'est pas observable ainsi ; un pid réutilisé par un autre processus (heure de démarrage différente) n'est pas l'hôte.
+    private static bool IsAlive(int pid, DateTime? started)
     {
         if (pid <= 0 || pid == Environment.ProcessId) return false;
         try
         {
             using var process = System.Diagnostics.Process.GetProcessById(pid);
-            return !process.HasExited;
+            if (process.HasExited) return false;
+            if (started is { } expected)
+            {
+                try
+                {
+                    if (process.StartTime != expected) return false;
+                }
+                catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+                {
+                    // heure illisible : on garde le pid
+                }
+            }
+            return true;
         }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (ArgumentException)
         {
             return false; // disparu
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return true; // accès refusé : le processus existe, on ne peut pas dire qu'il a fini
         }
     }
 
