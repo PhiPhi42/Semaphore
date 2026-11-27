@@ -3,17 +3,16 @@ using System.Text;
 namespace Semaphore.Core.Terminal;
 
 /// <summary>
-/// Côté terminal du panneau d'attache : réserve les deux dernières lignes (marge de défilement <c>CSI 1;n r</c>), les dessine et les redessine
-/// sans jamais corrompre l'affichage du programme (voir <see cref="PanelOutputFilter"/>). Toutes les écritures passent par un verrou unique :
+/// Côté terminal du panneau d'attache : réserve les dernières lignes (marge de défilement <c>CSI 1;n r</c>), les dessine et les redessine
+/// sans jamais corrompre l'affichage du programme (voir <see cref="PanelOutputFilter"/>). Hauteur variable : 2 lignes en mode normal,
+/// <see cref="AttachPanelLayout.UsageRows"/> en mode usage (si le terminal a au moins <see cref="AttachPanelLayout.UsageMinRows"/> lignes).
+/// Toutes les écritures passent par un verrou unique :
 /// le fil de sortie, le fil de rafraîchissement, le redimensionnement et le clavier ne s'entrecroisent jamais. Une fois <see cref="End"/> appelé,
 /// plus rien n'est écrit (les rappels de redimensionnement et le fil d'entrée peuvent survivre un instant à l'attache).
 /// Sans panneau (<see cref="IAttachPanel"/> absent), masqué ou terminal trop petit, la sortie est écrite telle quelle, sans filtre.
 /// </summary>
 internal sealed class AttachPanelSurface
 {
-    /// <summary>Lignes occupées par le panneau.</summary>
-    internal const int PanelRows = 2;
-
     /// <summary>Taille minimale du terminal pour afficher le panneau.</summary>
     internal const int MinRows = 12, MinColumns = 40;
 
@@ -31,8 +30,8 @@ internal sealed class AttachPanelSurface
     private string _target = "";
     private AttachPanelInfo? _info;
     private IReadOnlyList<string> _lines = [];
-    private int _columns, _rows;
-    private bool _enabled, _active, _marginSet, _drawPending, _marginPending, _closed;
+    private int _columns, _rows, _panelRows = AttachPanelLayout.NormalRows;
+    private bool _enabled, _usageWanted, _active, _usageActive, _usageRefused, _marginSet, _drawPending, _marginPending, _closed;
 
     internal AttachPanelSurface(IAttachTerminal terminal, IAttachPanel? panel, TimeProvider? time = null)
     {
@@ -53,17 +52,34 @@ internal sealed class AttachPanelSurface
         }
     }
 
+    /// <summary>Le mode usage est réellement affiché (voulu, panneau affiché et terminal assez haut) : seul cas où l'usage global est collecté.</summary>
+    internal bool UsageActive
+    {
+        get
+        {
+            lock (_gate) return _usageActive && !_closed;
+        }
+    }
+
     /// <summary>Lignes du pseudo-terminal pour la taille actuelle du terminal.</summary>
     internal int PtyRowsNow
     {
         get
         {
-            lock (_gate) return PtyRows(_rows, _active);
+            lock (_gate) return PtyRowsLocked();
         }
     }
 
-    /// <summary>Lignes à donner au pseudo-terminal de la session pour un terminal de <paramref name="rows"/> lignes.</summary>
-    internal static int PtyRows(int rows, bool panelActive) => panelActive ? rows - PanelRows : rows;
+    /// <summary>Hauteur actuelle du panneau (0 s'il n'est pas affiché).</summary>
+    internal int PanelHeight
+    {
+        get
+        {
+            lock (_gate) return _active ? _panelRows : 0;
+        }
+    }
+
+    private int PtyRowsLocked() => _active ? _rows - _panelRows : _rows;
 
     /// <summary>Prépare le panneau pour une session (aucune écriture) ; renvoie le nombre de lignes du pseudo-terminal.</summary>
     internal int Configure(string target, int columns, int rows, AttachPanelInfo? initial)
@@ -76,13 +92,14 @@ internal sealed class AttachPanelSurface
             try
             {
                 _enabled = _panel?.Enabled ?? false;
+                _usageWanted = _panel?.UsageMode ?? false;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                _enabled = true; // préférence illisible : affiché
+                (_enabled, _usageWanted) = (true, false); // préférences illisibles : panneau normal affiché
             }
             Update();
-            return PtyRows(_rows, _active);
+            return PtyRowsLocked();
         }
     }
 
@@ -149,9 +166,9 @@ internal sealed class AttachPanelSurface
     {
         lock (_gate)
         {
-            if (_closed) return PtyRows(_rows, _active);
+            if (_closed) return PtyRowsLocked();
             Relayout(columns, rows);
-            return PtyRows(_rows, _active);
+            return PtyRowsLocked();
         }
     }
 
@@ -165,21 +182,50 @@ internal sealed class AttachPanelSurface
         int ptyRows;
         lock (_gate)
         {
-            if (_closed) return PtyRows(_rows, _active);
+            if (_closed) return PtyRowsLocked();
             _enabled = !_enabled;
             enabled = _enabled;
             Relayout(columns, rows);
-            ptyRows = PtyRows(_rows, _active);
+            ptyRows = PtyRowsLocked();
         }
+        Save(enabled: enabled, usage: null);
+        return ptyRows;
+    }
+
+    /// <summary>
+    /// <c>Ctrl+b u</c> : bascule le mode usage (panneau affiché au passage s'il était masqué) ; renvoie le nombre de lignes du pseudo-terminal : un seul
+    /// changement de taille par bascule. Sur un terminal trop bas, le mode est mémorisé mais refusé (mode normal, indication dans la ligne de la session).
+    /// </summary>
+    internal int ToggleUsage(int columns, int rows)
+    {
+        bool usage, showed;
+        int ptyRows;
+        lock (_gate)
+        {
+            if (_closed) return PtyRowsLocked();
+            _usageWanted = !_usageWanted;
+            usage = _usageWanted;
+            showed = !_enabled;
+            _enabled = true;
+            Relayout(columns, rows);
+            ptyRows = PtyRowsLocked();
+        }
+        Save(enabled: showed ? true : null, usage: usage);
+        return ptyRows;
+    }
+
+    private void Save(bool? enabled, bool? usage)
+    {
         try
         {
-            if (_panel is not null) _panel.Enabled = enabled;
+            if (_panel is null) return;
+            if (enabled is { } e) _panel.Enabled = e;
+            if (usage is { } u) _panel.UsageMode = u;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // préférence non enregistrée : le changement vaut pour cette attache
         }
-        return ptyRows;
     }
 
     /// <summary>
@@ -201,27 +247,42 @@ internal sealed class AttachPanelSurface
         }
     }
 
-    // Nouvelle taille et/ou nouvel état voulu : recalcule si le panneau est affiché et ce qu'il faut écrire.
+    // Nouvelle taille et/ou nouvel état voulu (panneau, mode usage) : recalcule si le panneau est affiché, sa hauteur et ce qu'il faut écrire.
     private void Relayout(int columns, int rows)
     {
         var wasActive = _active;
-        var oldRows = _rows;
-        // Le terminal vient de grandir : les anciennes lignes du panneau sont maintenant au milieu de l'écran, on les efface avant de changer de taille.
-        if (wasActive && rows > oldRows) _terminal.Write(Encoding.UTF8.GetBytes(ClearText(oldRows, _filter.Safe)));
+        var (oldRows, oldHeight) = (_rows, _panelRows);
         (_columns, _rows) = (columns, rows);
         Update();
+        if (wasActive)
+        {
+            // Les anciennes lignes du panneau qui ne sont plus dans le nouveau (terminal agrandi : elles sont maintenant au milieu de l'écran ; panneau plus
+            // bas ou masqué : elles reviennent à la session) sont effacées ; la session se redessine ensuite (le pseudo-terminal a changé de taille).
+            var from = oldRows - oldHeight + 1;
+            var to = Math.Min(oldRows, rows);
+            var keepFrom = _active ? rows - _panelRows + 1 : rows + 1;
+            var last = Math.Min(to, keepFrom - 1);
+            if (last >= from) _terminal.Write(Encoding.UTF8.GetBytes(ClearText(from, last, _filter.Safe)));
+        }
         if (_active) _marginPending = _drawPending = true;
-        else if (wasActive) _terminal.Write(Encoding.UTF8.GetBytes(ReleaseText(clearPanel: true, saveCursor: _filter.Safe)));
-        if (!_active) _marginSet = false;
+        else if (wasActive)
+        {
+            _terminal.Write(Encoding.UTF8.GetBytes(ReleaseText(clearPanel: false, saveCursor: _filter.Safe)));
+            _marginSet = false;
+        }
         Flush([]);
     }
 
-    // Recalcule si le panneau est affiché (préférence, taille) et prépare ce qu'il montre ; le filtre repart de zéro quand le panneau apparaît.
+    // Recalcule si le panneau est affiché (préférence, taille), son mode et sa hauteur, et prépare ce qu'il montre ; le filtre repart de zéro quand le
+    // panneau apparaît.
     private void Update()
     {
         var was = _active;
         _active = _panel is not null && _enabled && _rows >= MinRows && _columns >= MinColumns;
-        _filter.ContentRows = _active ? _rows - PanelRows : 0;
+        _usageRefused = _active && _usageWanted && _rows < AttachPanelLayout.UsageMinRows;
+        _usageActive = _active && _usageWanted && !_usageRefused;
+        _panelRows = _usageActive ? AttachPanelLayout.UsageRows : AttachPanelLayout.NormalRows;
+        _filter.ContentRows = _active ? _rows - _panelRows : 0;
         if (_active && !was) _filter.Reset();
         if (!_active && was)
         {
@@ -237,7 +298,7 @@ internal sealed class AttachPanelSurface
         if (_panel is null || _info is null) return;
         try
         {
-            _lines = _panel.Render(_info, _target, _columns); // une erreur de rendu laisse les lignes précédentes (cosmétique)
+            _lines = _panel.Render(_info, _target, _columns, _usageActive, _usageRefused); // une erreur de rendu laisse les lignes précédentes (cosmétique)
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -252,15 +313,19 @@ internal sealed class AttachPanelSurface
         var text = new StringBuilder();
         if (saveCursor) text.Append("\u001b7");
         text.Append(FullMargin);
-        if (clearPanel && _rows >= PanelRows) text.Append(ClearLines(_rows));
+        if (clearPanel && _rows >= _panelRows) text.Append(ClearLines(_rows - _panelRows + 1, _rows));
         if (saveCursor) text.Append("\u001b8");
         return text.ToString();
     }
 
-    private static string ClearLines(int rows) =>
-        $"{CleanState}\u001b[{rows - 1};1H\u001b[2K{CleanState}\u001b[{rows};1H\u001b[2K";
+    private static string ClearLines(int from, int to)
+    {
+        var text = new StringBuilder();
+        for (var row = from; row <= to; row++) text.Append(CleanState).Append($"\u001b[{row};1H\u001b[2K");
+        return text.ToString();
+    }
 
-    private static string ClearText(int rows, bool saveCursor) => saveCursor ? $"\u001b7{ClearLines(rows)}\u001b8" : ClearLines(rows);
+    private static string ClearText(int from, int to, bool saveCursor) => saveCursor ? $"\u001b7{ClearLines(from, to)}\u001b8" : ClearLines(from, to);
 
     // Écrit les octets filtrés, suivis du panneau si un redessin est en attente et que le flux est à une frontière sûre.
     private void Flush(byte[] filtered)
@@ -291,9 +356,9 @@ internal sealed class AttachPanelSurface
     private byte[] Compose(bool margin)
     {
         var text = new StringBuilder("\u001b7\u001b[?6l");
-        if (margin) text.Append($"\u001b[1;{_rows - PanelRows}r");
-        for (var i = 0; i < PanelRows; i++)
-            text.Append(CleanState).Append($"\u001b[{_rows - PanelRows + 1 + i};1H\u001b[2K").Append(i < _lines.Count ? _lines[i] : "").Append("\u001b[0m");
+        if (margin) text.Append($"\u001b[1;{_rows - _panelRows}r");
+        for (var i = 0; i < _panelRows; i++)
+            text.Append(CleanState).Append($"\u001b[{_rows - _panelRows + 1 + i};1H\u001b[2K").Append(i < _lines.Count ? _lines[i] : "").Append("\u001b[0m");
         text.Append("\u001b8");
         return Encoding.UTF8.GetBytes(text.ToString());
     }

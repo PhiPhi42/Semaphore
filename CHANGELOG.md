@@ -3,6 +3,16 @@
 Toutes les évolutions notables de Sémaphore sont consignées ici.
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement [SemVer](https://semver.org/lang/fr/).
 
+## [0.10.0] - 2026-11-27
+
+### Ajouté
+- **Mode usage du panneau d'attache** (`Ctrl+b u`, backend natif) : les blocs du tableau de bord (`StatsPanel` : Forfait 5 h / 7 j avec heure de réinitialisation, Modèles, Agents sur 7 jours) s'affichent au-dessus des deux lignes habituelles, côte à côte comme sous le tableau (moins de colonnes si la largeur manque : les Agents d'abord, puis les Modèles). Hauteur fixe de 8 lignes (séparateur discret, 5 lignes de blocs, onglets, session courante) : le pseudo-terminal de la session perd ces lignes en un seul redimensionnement par bascule. Mode mémorisé dans `prefs.json` (`attachPanelUsage`), comme `Ctrl+b s` pour l'affichage du panneau (qui masque ou réaffiche aussi le mode usage). Terminal de moins de 30 lignes : mode usage refusé, panneau normal gardé avec l'indication « u : fenêtre trop basse » dans la ligne de la session.
+- L'usage global (`UsageIndex`, lecture des transcriptions) n'est calculé que dans ce mode, sur le fil de fond de l'attache, au plus une fois par minute, avec l'index incrémental du tableau de bord (désormais protégé par un verrou) ; le forfait est relu à chaque collecte. Rien de lourd sur le fil de sortie.
+
+### Modifié
+- La hauteur du panneau est variable : marge de défilement, taille du pseudo-terminal, redimensionnement du terminal et effacement des lignes que le panneau libère suivent la hauteur courante.
+- `PrefixParser` : `Ctrl+b u` (y compris sous les protocoles clavier kitty et `modifyOtherKeys`) ; `Ctrl+b Ctrl+b` est inchangé.
+
 ## [0.9.1] - 2026-11-27
 
 ### Modifié

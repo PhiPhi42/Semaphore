@@ -39,9 +39,22 @@ public class AttachPanelTests
         internal string? LastTarget { get; private set; }
         internal bool? CancelledOnReturn { get; private set; }
         public bool Enabled { get; set; } = true;
+        public bool UsageMode { get; set; }
 
-        public AttachPanelInfo Collect(IReadOnlyList<HostedSession> sessions, string target, CancellationToken cancellation)
+        private readonly List<bool> _usageRequests = [];
+
+        /// <summary>Pour chaque collecte, si l'usage global était demandé (mode usage affiché).</summary>
+        internal IReadOnlyList<bool> UsageRequests
         {
+            get
+            {
+                lock (_usageRequests) return [.. _usageRequests];
+            }
+        }
+
+        public AttachPanelInfo Collect(IReadOnlyList<HostedSession> sessions, string target, CancellationToken cancellation, bool includeUsage = false)
+        {
+            lock (_usageRequests) _usageRequests.Add(includeUsage);
             Interlocked.Increment(ref _entered);
             LastTarget = target;
             Hold?.Wait();
@@ -51,8 +64,14 @@ public class AttachPanelTests
             return new AttachPanelInfo(sessions, [], null);
         }
 
-        public IReadOnlyList<string> Render(AttachPanelInfo info, string target, int columns) =>
-            [Constant ? $"ONGLETS[{target}|{columns}]" : $"ONGLETS[{target}|{columns}|{info.Sessions.Count}|{Collected}]", $"DETAIL[{target}]"];
+        public IReadOnlyList<string> Render(AttachPanelInfo info, string target, int columns, bool usage = false, bool usageRefused = false)
+        {
+            List<string> lines = [];
+            if (usage) lines.AddRange(Enumerable.Range(1, AttachPanelLayout.UsageRows - AttachPanelLayout.NormalRows).Select(i => $"USAGE{i}[{columns}]"));
+            lines.Add(Constant ? $"ONGLETS[{target}|{columns}]" : $"ONGLETS[{target}|{columns}|{info.Sessions.Count}|{Collected}]");
+            lines.Add($"DETAIL[{target}]" + (usageRefused ? "REFUSED" : ""));
+            return lines;
+        }
     }
 
     private sealed class Rig

@@ -28,6 +28,10 @@ public class PrefixParserTests
     [InlineData("\u0002n", 'n')]
     [InlineData("\u0002p", 'p')]
     [InlineData("\u0002s", 's')]
+    [InlineData("\u0002u", 'u')]
+    [InlineData("\u0002\u001b[117u", 'u')]        // kitty : touche « u » sans modificateur
+    [InlineData("\u001b[98;5u\u001b[117u", 'u')]  // kitty : Ctrl+b puis « u »
+    [InlineData("\u001b[27;5;98~u", 'u')]          // modifyOtherKeys : Ctrl+b puis « u »
     [InlineData("\u00021", '1')]
     [InlineData("\u00025", '5')]
     [InlineData("\u00029", '9')]

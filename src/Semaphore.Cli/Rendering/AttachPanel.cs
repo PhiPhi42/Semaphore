@@ -1,10 +1,15 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using Semaphore.Cli.Dashboard;
 using Semaphore.Core;
 using Semaphore.Core.Sessions;
 using Semaphore.Core.Terminal;
 using Semaphore.Core.Usage;
+using Spectre.Console;
+using Spectre.Console.Rendering;
+
+using SpectreMarkup = Spectre.Console.Markup;
 
 namespace Semaphore.Cli.Rendering;
 
@@ -13,6 +18,8 @@ namespace Semaphore.Cli.Rendering;
 /// Ligne 1 : onglets numérotés des sessions du groupe (même ordre que <c>Ctrl+b n</c>/<c>p</c>/<c>1</c>…<c>9</c>), la courante en évidence (couleurs de la barre tmux),
 /// avec une pastille d'état. Ligne 2 : la session courante (action attendue, nom, modèle, contexte, agents, forfait 5 h et 7 j, rappel des raccourcis),
 /// dont les éléments disparaissent par priorité quand la largeur manque. Le rendu est du texte avec séquences SGR, sans retour à la ligne ni positionnement.
+/// En mode usage (<c>Ctrl+b u</c>), les blocs de <see cref="StatsPanel"/> (forfait avec heure de réinitialisation, modèles, agents sur 7 jours) sont ajoutés
+/// au-dessus de ces deux lignes, côte à côte comme sous le tableau du tableau de bord ; moins de colonnes si la largeur manque (agents d'abord, puis modèles).
 /// </summary>
 public sealed class AttachPanel : IAttachPanel
 {
@@ -26,11 +33,24 @@ public sealed class AttachPanel : IAttachPanel
     private readonly RateLimitStore _rates;
     private readonly PreferencesStore _preferences;
     private readonly TimeProvider _time;
+    private readonly Func<UsageReport?>? _usage;
+    private readonly OffscreenRenderer? _offscreen;
+    private readonly object _usageGate = new();
+    private UsageReport? _usageReport;
+    private DateTimeOffset _usageAt = DateTimeOffset.MinValue;
+
+    /// <summary>Âge toléré du rapport d'usage : son calcul parcourt les transcriptions, il est refait au plus une fois par minute.</summary>
+    public static readonly TimeSpan UsageMaxAge = TimeSpan.FromSeconds(60);
 
     /// <param name="views">Vues des sessions hébergées dans les fenêtres données (<see cref="SessionCatalog.LoadForTargets"/>) ; fonction paresseuse : le catalogue
     /// dépend du backend qui contient ce panneau.</param>
-    public AttachPanel(Func<IReadOnlyCollection<string>, IReadOnlyList<SessionView>> views, RateLimitStore rates, PreferencesStore preferences, TimeProvider time)
+    /// <param name="usage">Calcul de l'usage global (l'index incrémental du tableau de bord) ; appelé seulement en mode usage.</param>
+    /// <param name="offscreen">Rendu hors écran des blocs (markup Spectre vers lignes ANSI) ; sans lui, le mode usage n'affiche que les deux lignes.</param>
+    public AttachPanel(Func<IReadOnlyCollection<string>, IReadOnlyList<SessionView>> views, RateLimitStore rates, PreferencesStore preferences, TimeProvider time,
+        Func<UsageReport?>? usage = null, OffscreenRenderer? offscreen = null)
     {
+        _usage = usage;
+        _offscreen = offscreen;
         _views = views;
         _rates = rates;
         _preferences = preferences;
@@ -43,18 +63,54 @@ public sealed class AttachPanel : IAttachPanel
         set => _preferences.Update(p => p with { AttachPanel = value });
     }
 
-    public AttachPanelInfo Collect(IReadOnlyList<HostedSession> sessions, string target, CancellationToken cancellation)
+    public bool UsageMode
+    {
+        get => _preferences.Load().AttachPanelUsage;
+        set => _preferences.Update(p => p with { AttachPanelUsage = value });
+    }
+
+    public AttachPanelInfo Collect(IReadOnlyList<HostedSession> sessions, string target, CancellationToken cancellation, bool includeUsage = false)
     {
         cancellation.ThrowIfCancellationRequested();
         var shown = AttachNavigation.Tabs(sessions, target).Select(s => s.Target).ToList(); // seules les sessions des onglets sont lues
         var views = shown.Count == 0 ? [] : _views(shown);
-        return new AttachPanelInfo(sessions, views, _rates.Load());
+        return new AttachPanelInfo(sessions, views, _rates.Load(), includeUsage ? UsageReportCached(cancellation) : null);
     }
 
-    public IReadOnlyList<string> Render(AttachPanelInfo info, string target, int columns) => Compose(info, target, columns, _time.GetUtcNow());
+    // Calcul coûteux (transcriptions, même index incrémental que le tableau de bord) : au plus une fois par minute, et seulement en mode usage.
+    private UsageReport? UsageReportCached(CancellationToken cancellation)
+    {
+        lock (_usageGate)
+        {
+            var now = _time.GetUtcNow();
+            if (_usage is not null && (_usageReport is null || now - _usageAt >= UsageMaxAge))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                try
+                {
+                    _usageReport = _usage();
+                    _usageAt = now;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // le rapport précédent est gardé (cosmétique) ; nouvelle tentative à la prochaine collecte
+                }
+            }
+            return _usageReport;
+        }
+    }
 
-    /// <summary>Les deux lignes du panneau pour un terminal de <paramref name="columns"/> colonnes (chaque ligne occupe au plus <c>columns − 1</c> colonnes).</summary>
-    public static IReadOnlyList<string> Compose(AttachPanelInfo info, string target, int columns, DateTimeOffset now)
+    public IReadOnlyList<string> Render(AttachPanelInfo info, string target, int columns, bool usage = false, bool usageRefused = false)
+    {
+        lock (_usageGate) return Compose(info, target, columns, _time.GetUtcNow(), usage, usageRefused, _offscreen);
+    }
+
+    /// <summary>
+    /// Les lignes du panneau pour un terminal de <paramref name="columns"/> colonnes (chacune occupe au plus <c>columns − 1</c> colonnes) : deux lignes, ou
+    /// <see cref="AttachPanelLayout.UsageRows"/> en mode <paramref name="usage"/> (les deux lignes sont alors les dernières).
+    /// </summary>
+    public static IReadOnlyList<string> Compose(AttachPanelInfo info, string target, int columns, DateTimeOffset now, bool usage = false, bool usageRefused = false,
+        OffscreenRenderer? offscreen = null)
     {
         var width = Math.Max(1, columns - 1);
         var tabs = AttachNavigation.Tabs(info.Sessions, target);
@@ -62,7 +118,36 @@ public sealed class AttachPanel : IAttachPanel
         var currentView = current is null
             ? info.Views.FirstOrDefault(v => v.TmuxTarget == target || v.TmuxPaneId == target)
             : ViewOf(info.Views, current);
-        return [TabsLine(tabs, info.Views, current, width), DetailLine(info, current, currentView, target, width, now)];
+        List<string> lines = [];
+        if (usage) lines.AddRange(UsageArea(info, width, now, offscreen));
+        lines.Add(TabsLine(tabs, info.Views, current, width));
+        lines.Add(DetailLine(info, current, currentView, target, width, now, usageRefused));
+        return lines;
+    }
+
+    // ---- Mode usage : séparateur puis blocs (forfait, modèles, agents) ----
+
+    private static IEnumerable<string> UsageArea(AttachPanelInfo info, int width, DateTimeOffset now, OffscreenRenderer? offscreen)
+    {
+        const string title = "── Usage ";
+        yield return $"\u001b[38;5;240m{title}{new string('─', Math.Max(0, width - Cells(title)))}{Reset}"; // séparée de la session par une ligne discrète
+
+        var rows = new List<string>();
+        if (offscreen is not null)
+        {
+            // Mêmes blocs et mêmes largeurs de barres que sous le tableau du tableau de bord (« trois colonnes »), limités à la hauteur du panneau.
+            var blocks = StatsPanel.Build(info.Usage, info.Limits, now, barWidth: 5, nameWidth: 12);
+            var columns = new[] { blocks.Plan, blocks.Models, blocks.Agents }.Select(b => (IReadOnlyList<string>)b.Take(AttachPanelLayout.UsageBlockRows).ToList()).ToList();
+            var widths = columns.Select(c => c.Max(l => Cells(SpectreMarkup.Remove(l)))).ToList();
+            var shown = 3; // moins de colonnes si la largeur manque : agents d'abord, puis modèles ; le forfait reste
+            while (shown > 1 && widths.Take(shown).Sum() + 2 * (shown - 1) > width) shown--;
+
+            var grid = new Grid();
+            for (var i = 0; i < shown; i++) grid.AddColumn(new GridColumn().NoWrap().PadRight(i == shown - 1 ? 0 : 2));
+            grid.AddRow(columns.Take(shown).Select(c => (IRenderable)new SpectreMarkup(string.Join('\n', c))).ToArray());
+            rows.AddRange(offscreen.Render(grid, width, AttachPanelLayout.UsageBlockRows));
+        }
+        for (var i = 0; i < AttachPanelLayout.UsageBlockRows; i++) yield return i < rows.Count ? rows[i] : "";
     }
 
     // ---- Ligne 1 : onglets ----
@@ -156,9 +241,10 @@ public sealed class AttachPanel : IAttachPanel
     // Ordre de suppression quand la largeur manque : forfait 7 j, forfait 5 h, agents, modèle, nom, puis le rappel est raccourci, le contexte perd ses tokens,
     // l'action attendue est tronquée ; le rappel puis le contexte disparaissent en dernier.
     private static readonly string[] Steps =
-        ["limit7", "limit5", "agents", "model", "name", "hint:short", "context:short", "needs:trunc", "hint", "context"];
+        ["limit7", "limit5", "usagehint", "agents", "model", "name", "hint:short", "context:short", "needs:trunc", "hint", "context"];
 
-    private static string DetailLine(AttachPanelInfo info, HostedSession? session, SessionView? view, string target, int width, DateTimeOffset now)
+    private static string DetailLine(AttachPanelInfo info, HostedSession? session, SessionView? view, string target, int width, DateTimeOffset now,
+        bool usageRefused = false)
     {
         var segments = new List<Segment>();
 
@@ -186,6 +272,12 @@ public sealed class AttachPanel : IAttachPanel
 
         AddLimit(segments, "limit5", "5 h", info.Limits?.FiveHour, now);
         AddLimit(segments, "limit7", "7 j", info.Limits?.SevenDay, now);
+
+        if (usageRefused) // mode usage voulu mais terminal trop bas : indication brève
+        {
+            const string refused = "u : fenêtre trop basse";
+            segments.Add(new Segment("usagehint", $"\u001b[33m{refused}{Reset}", Cells(refused)));
+        }
 
         const string hint = "Ctrl+b 0 tableau · n/p · d quitter", hintShort = "^b 0 · n/p · d";
         segments.Add(new Segment("hint", $"\u001b[{Grey}m{hint}{Reset}", Cells(hint), $"\u001b[{Grey}m{hintShort}{Reset}", Cells(hintShort)));

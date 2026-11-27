@@ -5,7 +5,7 @@ public enum PrefixEventKind
     /// <summary>Octets à transmettre tels quels à la session.</summary>
     Forward,
 
-    /// <summary>Commande de préfixe (<c>d</c>, <c>0</c> à <c>9</c>, <c>n</c>, <c>p</c>, <c>s</c>) : rien n'est transmis à la session.</summary>
+    /// <summary>Commande de préfixe (<c>d</c>, <c>0</c> à <c>9</c>, <c>n</c>, <c>p</c>, <c>s</c>, <c>u</c>) : rien n'est transmis à la session.</summary>
     Command
 }
 
@@ -14,7 +14,7 @@ public readonly record struct PrefixEvent(PrefixEventKind Kind, byte[] Data, cha
 /// <summary>
 /// Analyse l'entrée du terminal pendant une attache : <c>Ctrl+b</c> (0x02) est le préfixe, comme sous tmux. Suivi d'une commande
 /// (<c>d</c> détache, <c>0</c> tableau de bord, <c>1</c> à <c>9</c> session numéro N, <c>n</c>/<c>p</c> session suivante/précédente,
-/// <c>s</c> masque ou affiche le panneau), il n'atteint pas la session ;
+/// <c>s</c> masque ou affiche le panneau, <c>u</c> bascule son mode usage), il n'atteint pas la session ;
 /// <c>Ctrl+b Ctrl+b</c> envoie un vrai Ctrl+b ; toute autre touche après le préfixe est ignorée (séquence d'échappement ou caractère UTF-8
 /// entiers, pour ne pas laisser d'octets orphelins).
 /// <para>
@@ -263,7 +263,7 @@ public sealed class PrefixParser
         {
             switch (b)
             {
-                case (byte)'d' or (byte)'n' or (byte)'p' or (byte)'s' or (>= (byte)'0' and <= (byte)'9'):
+                case (byte)'d' or (byte)'n' or (byte)'p' or (byte)'s' or (byte)'u' or (>= (byte)'0' and <= (byte)'9'):
                     Flush();
                     events.Add(new PrefixEvent(PrefixEventKind.Command, [], (char)b));
                     _state = State.Normal;
@@ -290,7 +290,7 @@ public sealed class PrefixParser
 
     private static char? CommandOf(int code) => code switch
     {
-        'd' or 'n' or 'p' or 's' or (>= '0' and <= '9') => (char)code,
+        'd' or 'n' or 'p' or 's' or 'u' or (>= '0' and <= '9') => (char)code,
         _ => null
     };
 

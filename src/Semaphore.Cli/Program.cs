@@ -38,7 +38,8 @@ if (backend.Kind == BackendKind.Native)
     // Panneau d'attache : le catalogue dépend du backend, on ne le résout qu'à la première collecte (fil de fond de l'attache).
     services.AddSingleton<ISessionBackend>(sp =>
         NativeSessionBackend.ForUser(HostCommandLine.Build(HostPaths.For()), terminal: new ConsoleAttachTerminal(),
-            panel: new AttachPanel(targets => sp.GetRequiredService<SessionCatalog>().LoadForTargets(targets), sp.GetRequiredService<RateLimitStore>(), preferences, TimeProvider.System)));
+            panel: new AttachPanel(targets => sp.GetRequiredService<SessionCatalog>().LoadForTargets(targets), sp.GetRequiredService<RateLimitStore>(), preferences, TimeProvider.System,
+                usage: () => sp.GetRequiredService<UsageIndex>().Compute(), offscreen: new OffscreenRenderer(AnsiConsole.Console))));
 }
 else if (OperatingSystem.IsWindows())
 {

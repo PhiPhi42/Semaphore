@@ -27,6 +27,7 @@ public sealed class UsageIndex
     private readonly TimeProvider _time;
     private readonly string? _cacheFile;
     private readonly Dictionary<string, FileUsage> _files = new(StringComparer.Ordinal);
+    private readonly object _gate = new(); // le tableau de bord et le panneau d'attache (fil de fond) partagent l'index
     private bool _loaded;
     private bool _dirty;
     private DateTimeOffset _lastSave = DateTimeOffset.MinValue;
@@ -50,6 +51,11 @@ public sealed class UsageIndex
     }
 
     public UsageReport Compute()
+    {
+        lock (_gate) return ComputeLocked();
+    }
+
+    private UsageReport ComputeLocked()
     {
         LoadOnce();
         var now = _time.GetUtcNow();
@@ -103,9 +109,12 @@ public sealed class UsageIndex
     /// <summary>Écrit l'index sur disque s'il a changé (à appeler en quittant ; sinon la sauvegarde a lieu au plus toutes les 3 minutes).</summary>
     public void Flush()
     {
-        if (!_dirty) return;
-        if (Save()) _dirty = false;
-        _lastSave = _time.GetUtcNow();
+        lock (_gate)
+        {
+            if (!_dirty) return;
+            if (Save()) _dirty = false;
+            _lastSave = _time.GetUtcNow();
+        }
     }
 
     private UsageWindow Sum(string label, DateTimeOffset from, DateTimeOffset to)

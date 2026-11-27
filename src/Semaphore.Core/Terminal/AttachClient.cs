@@ -316,7 +316,7 @@ public sealed class AttachClient
                 {
                     if (surface.Active) // panneau masqué ou terminal trop petit : rien à montrer, rien à collecter
                     {
-                        var info = _panel!.Collect(_list(), target, stop);
+                        var info = _panel!.Collect(_list(), target, stop, surface.UsageActive); // l'usage global (coûteux) n'est calculé qu'en mode usage
                         if (!stop.IsCancellationRequested) surface.SetInfo(info);
                     }
                     surface.Tick();
@@ -357,9 +357,9 @@ public sealed class AttachClient
                         channel.SendInput(item.Data);
                         continue;
                     }
-                    if (item.Command == 's')
+                    if (item.Command is 's' or 'u')
                     {
-                        if (surface.Available) ToggleSurface(channel, target, sizeKey, surface, resizeGate);
+                        if (surface.Available) ToggleSurface(channel, target, sizeKey, surface, resizeGate, usage: item.Command == 'u');
                         continue;
                     }
                     if (Command(item.Command, target) is { } step)
@@ -381,15 +381,16 @@ public sealed class AttachClient
         }
     }
 
-    // Ctrl+b s : le panneau apparaît ou disparaît, le pseudo-terminal de la session gagne ou perd ses deux lignes.
-    private void ToggleSurface(IHostChannel channel, string target, string sizeKey, AttachPanelSurface surface, object resizeGate)
+    // Ctrl+b s : le panneau apparaît ou disparaît ; Ctrl+b u : il passe du mode normal au mode usage (ou inversement). Le pseudo-terminal de la session
+    // gagne ou perd les lignes correspondantes.
+    private void ToggleSurface(IHostChannel channel, string target, string sizeKey, AttachPanelSurface surface, object resizeGate, bool usage)
     {
         try
         {
             lock (resizeGate)
             {
                 var (cols, rows) = _terminal.Size; // taille courante, pas celle du dernier redimensionnement vu
-                SendResize(channel, sizeKey, target, cols, surface.Toggle(cols, rows));
+                SendResize(channel, sizeKey, target, cols, usage ? surface.ToggleUsage(cols, rows) : surface.Toggle(cols, rows)); // un seul changement de taille par bascule
             }
         }
         catch (Exception ex) when (IsConnectionError(ex))
