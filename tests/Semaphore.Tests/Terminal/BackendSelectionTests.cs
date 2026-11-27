@@ -88,4 +88,22 @@ public class BackendSelectionTests
         Assert.Equal(new UserPreferences(DensityMode.Compact, null), invalid);
         Assert.Equal(new UserPreferences(DensityMode.Auto, BackendKind.Native), onlyBackend);
     }
+
+    [Fact]
+    public void Le_panneau_d_attache_est_affiche_par_defaut_et_son_masquage_est_memorise_sans_perdre_le_reste()
+    {
+        using var dir = new TempDir();
+        var store = new PreferencesStore(dir.Combine("cfg"));
+        var initial = store.Load();
+
+        store.Save(new UserPreferences(DensityMode.Compact, BackendKind.Native));
+        store.Update(p => p with { AttachPanel = false });
+        var hidden = new PreferencesStore(dir.Combine("cfg")).Load();
+        store.Update(p => p with { AttachPanel = true });
+        var shown = new PreferencesStore(dir.Combine("cfg")).Load();
+
+        Assert.True(initial.AttachPanel);
+        Assert.Equal(new UserPreferences(DensityMode.Compact, BackendKind.Native, AttachPanel: false), hidden);
+        Assert.Equal(new UserPreferences(DensityMode.Compact, BackendKind.Native), shown);
+    }
 }

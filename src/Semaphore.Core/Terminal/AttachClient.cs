@@ -59,7 +59,9 @@ public sealed record AttachResult(AttachExit Exit, string Target, string? Messag
 
 /// <summary>
 /// Attache le terminal de l'utilisateur à une session de l'hôte : relaie l'entrée vers la session et la sortie vers l'écran, transmet les
-/// redimensionnements, interprète le préfixe <c>Ctrl+b</c> (<see cref="PrefixParser"/>). Les modes de terminal laissés par un programme
+/// redimensionnements, interprète le préfixe <c>Ctrl+b</c> (<see cref="PrefixParser"/>). Avec un <see cref="IAttachPanel"/>, les deux dernières lignes
+/// du terminal montrent les sessions et la session courante ; le pseudo-terminal de la session n'a alors que le reste (voir <see cref="AttachPanelSurface"/>).
+/// Les modes de terminal laissés par un programme
 /// (souris, collage entre crochets, écran alternatif, curseur) sont réinitialisés à la sortie. Aucun émulateur de terminal : à l'attache,
 /// un petit redimensionnement force le programme à tout redessiner.
 /// </summary>
@@ -79,14 +81,21 @@ public sealed class AttachClient
     private readonly IAttachTerminal _terminal;
     private readonly Func<IHostChannel> _open;
     private readonly Func<IReadOnlyList<HostedSession>> _list;
+    private readonly IAttachPanel? _panel;
+    private readonly TimeSpan _panelRefresh;
 
     /// <param name="open">Ouvre un canal vers l'hôte (SemException si l'hôte ne répond pas).</param>
-    /// <param name="list">Sessions de l'hôte, pour le titre et la navigation <c>n</c>/<c>p</c>.</param>
-    public AttachClient(IAttachTerminal terminal, Func<IHostChannel> open, Func<IReadOnlyList<HostedSession>> list)
+    /// <param name="list">Sessions de l'hôte, pour le titre et la navigation <c>n</c>/<c>p</c>/<c>1</c>…<c>9</c>.</param>
+    /// <param name="panel">Panneau d'information en bas du terminal ; sans lui, la session occupe tout le terminal.</param>
+    /// <param name="panelRefresh">Période de rafraîchissement du panneau (2 s par défaut) ; <see cref="Timeout.InfiniteTimeSpan"/> : pas de rafraîchissement (tests).</param>
+    public AttachClient(IAttachTerminal terminal, Func<IHostChannel> open, Func<IReadOnlyList<HostedSession>> list, IAttachPanel? panel = null,
+        TimeSpan? panelRefresh = null)
     {
         _terminal = terminal;
         _open = open;
         _list = list;
+        _panel = panel;
+        _panelRefresh = panelRefresh ?? TimeSpan.FromSeconds(2);
     }
 
     /// <summary>Attache à <paramref name="target"/> ; <c>n</c>/<c>p</c> enchaînent d'autres sessions sans quitter le mode brut. Renvoie l'issue finale.</summary>
@@ -119,23 +128,40 @@ public sealed class AttachClient
     private Step RunOnce(string target)
     {
         using var channel = _open();
+        var surface = new AttachPanelSurface(_terminal, _panel);
         try
         {
             var (cols, rows) = _terminal.Size;
-            channel.Send(new HostRequest { Op = HostOps.Attach, Target = target, Cols = cols, Rows = rows });
+            var hosted = surface.Available ? SafeList() : null;
+            var ptyRows = surface.Configure(target, cols, rows, hosted is null ? null : new AttachPanelInfo(hosted, [], null));
+            channel.Send(new HostRequest { Op = HostOps.Attach, Target = target, Cols = cols, Rows = ptyRows });
             var response = ReadResponse(channel) ?? throw new SemException("L'hôte de sessions a fermé la connexion.");
             if (!response.Ok) throw new SemException(response.Error ?? "L'hôte de sessions a refusé l'attache.");
             target = response.Target ?? target; // l'identifiant donné peut désigner la session par son Id
 
             var name = DisplayName(target);
             Write("\u001b[2J\u001b[H" + $"\u001b]0;{TextSanitizer.StripControl($"sem · {name} — {ReturnHint.Shortcut} tableau de bord")}\u0007");
-            Redraw(channel, target, cols, rows);
-            return Relay(channel, target, name);
+            surface.Paint();
+            Redraw(channel, target, cols, ptyRows);
+            return Relay(channel, target, name, surface);
         }
         finally
         {
             Write(ResetModes);
+            surface.End(); // marge pleine et panneau effacé, avant de rendre la main au tableau de bord
             if (_terminal.AlternateScreen) Write(AfterReset); // un programme a pu quitter l'écran alternatif : on y revient
+        }
+    }
+
+    private IReadOnlyList<HostedSession>? SafeList()
+    {
+        try
+        {
+            return _list();
+        }
+        catch (Exception ex) when (ex is SemException or IOException or ObjectDisposedException)
+        {
+            return null; // le panneau est cosmétique
         }
     }
 
@@ -148,7 +174,7 @@ public sealed class AttachClient
         channel.Send(new HostRequest { Op = HostOps.Resize, Target = target, Cols = cols, Rows = rows });
     }
 
-    private Step Relay(IHostChannel channel, string target, string name)
+    private Step Relay(IHostChannel channel, string target, string name, AttachPanelSurface surface)
     {
         using var stop = new CancellationTokenSource();
         var gate = new object();
@@ -165,15 +191,21 @@ public sealed class AttachClient
             try
             {
                 var (cols, rows) = _terminal.Size;
-                channel.Send(new HostRequest { Op = HostOps.Resize, Target = target, Cols = cols, Rows = rows });
+                channel.Send(new HostRequest { Op = HostOps.Resize, Target = target, Cols = cols, Rows = surface.Resize(cols, rows) });
             }
             catch (Exception ex) when (IsConnectionError(ex))
             {
                 // l'attache est déjà en train de se terminer
             }
         });
-        var input = new Thread(() => ForwardInput(channel, target, stop.Token, Decide)) { IsBackground = true, Name = "sem-attache-entree" };
+        var input = new Thread(() => ForwardInput(channel, target, stop.Token, Decide, surface)) { IsBackground = true, Name = "sem-attache-entree" };
         input.Start();
+        Thread? refresh = null;
+        if (surface.Available && _panelRefresh != Timeout.InfiniteTimeSpan)
+        {
+            refresh = new Thread(() => RefreshPanel(surface, stop.Token)) { IsBackground = true, Name = "sem-attache-panneau" };
+            refresh.Start();
+        }
 
         try
         {
@@ -181,7 +213,7 @@ public sealed class AttachClient
             {
                 if (frame.Type == FrameType.Output)
                 {
-                    _terminal.Write(frame.Payload);
+                    surface.Output(frame.Payload);
                     continue;
                 }
                 if (frame.Type != FrameType.Event) continue;
@@ -201,13 +233,32 @@ public sealed class AttachClient
         {
             stop.Cancel();
             input.Join(InputStopTimeout); // le fil d'entrée ne doit pas garder la main sur le terminal (le tableau de bord lit ensuite)
+            refresh?.Join(InputStopTimeout); // une collecte en cours est abandonnée : son résultat serait ignoré (voir AttachPanelSurface.End)
         }
 
         lock (gate)
             return decided ?? new Step(new AttachResult(AttachExit.HostLost, target, "L'hôte de sessions ne répond plus."), null);
     }
 
-    private void ForwardInput(IHostChannel channel, string target, CancellationToken stop, Action<Step> decide)
+    // Collecte des informations du panneau sur un fil de fond, jamais sur le fil de sortie. Une erreur laisse l'ancienne valeur (cosmétique).
+    private void RefreshPanel(AttachPanelSurface surface, CancellationToken stop)
+    {
+        do
+        {
+            try
+            {
+                var info = _panel!.Collect(_list());
+                if (!stop.IsCancellationRequested) surface.SetInfo(info);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // hôte injoignable, claude agents en échec, fichier illisible… : on réessaie à la prochaine période
+            }
+        }
+        while (!stop.WaitHandle.WaitOne(_panelRefresh));
+    }
+
+    private void ForwardInput(IHostChannel channel, string target, CancellationToken stop, Action<Step> decide, AttachPanelSurface surface)
     {
         var parser = new PrefixParser();
         var buffer = new byte[4096];
@@ -229,6 +280,11 @@ public sealed class AttachClient
                         channel.SendInput(item.Data);
                         continue;
                     }
+                    if (item.Command == 's')
+                    {
+                        if (surface.Available) ToggleSurface(channel, target, surface);
+                        continue;
+                    }
                     if (Command(item.Command, target) is { } step)
                     {
                         decide(step);
@@ -248,6 +304,20 @@ public sealed class AttachClient
         }
     }
 
+    // Ctrl+b s : le panneau apparaît ou disparaît, le pseudo-terminal de la session gagne ou perd ses deux lignes.
+    private void ToggleSurface(IHostChannel channel, string target, AttachPanelSurface surface)
+    {
+        var ptyRows = surface.Toggle();
+        try
+        {
+            channel.Send(new HostRequest { Op = HostOps.Resize, Target = target, Cols = _terminal.Size.Cols, Rows = ptyRows });
+        }
+        catch (Exception ex) when (IsConnectionError(ex))
+        {
+            // l'attache est déjà en train de se terminer
+        }
+    }
+
     private Step? Command(char command, string target)
     {
         switch (command)
@@ -256,14 +326,15 @@ public sealed class AttachClient
                 return new Step(new AttachResult(AttachExit.Detached, target), null);
             case '0':
                 return new Step(new AttachResult(AttachExit.Dashboard, target), null);
+            case >= '1' and <= '9':
+                return Nth(target, command - '0') is { } numbered ? new Step(null, numbered) : null;
             default:
-                var next = Neighbor(target, forward: command == 'n');
-                return next is null ? null : new Step(null, next);
+                return Neighbor(target, forward: command == 'n') is { } next ? new Step(null, next) : null;
         }
     }
 
-    /// <summary>Session suivante ou précédente du même groupe, par rang ; ni le tableau de bord ni les sessions terminées ne comptent.</summary>
-    private string? Neighbor(string target, bool forward)
+    // Sessions du groupe dans l'ordre de navigation (voir AttachNavigation) avec la session courante ; null si l'hôte ne répond pas ou ne connaît pas la session.
+    private (IReadOnlyList<HostedSession> Tabs, HostedSession Current)? TabsOf(string target)
     {
         IReadOnlyList<HostedSession> sessions;
         try
@@ -275,12 +346,27 @@ public sealed class AttachClient
             return null; // hôte momentanément injoignable : la touche est ignorée, l'attache continue
         }
         var current = sessions.FirstOrDefault(s => s.Target == target || s.Id == target);
-        if (current is null) return null;
-        var candidates = sessions.Where(s => s.Group == current.Group && !s.IsDashboard() && (!s.Exited || s.Id == current.Id))
-            .OrderBy(s => s.Position).ToList();
-        var index = candidates.FindIndex(s => s.Id == current.Id);
-        if (index < 0 || candidates.Count < 2) return null;
-        return candidates[(index + (forward ? 1 : candidates.Count - 1)) % candidates.Count].Target;
+        var tabs = AttachNavigation.Tabs(sessions, target);
+        return current is null || tabs.Count == 0 ? null : (tabs, current);
+    }
+
+    /// <summary>Session suivante ou précédente du même groupe, par rang ; ni le tableau de bord ni les sessions terminées ne comptent.</summary>
+    private string? Neighbor(string target, bool forward)
+    {
+        if (TabsOf(target) is not { } found) return null;
+        var (tabs, current) = found;
+        var index = tabs.ToList().FindIndex(s => s.Id == current.Id);
+        if (index < 0 || tabs.Count < 2) return null;
+        return tabs[(index + (forward ? 1 : tabs.Count - 1)) % tabs.Count].Target;
+    }
+
+    /// <summary>Session numéro <paramref name="number"/> (à partir de 1) du groupe, dans l'ordre des onglets du panneau ; null si elle n'existe pas ou si c'est la courante.</summary>
+    private string? Nth(string target, int number)
+    {
+        if (TabsOf(target) is not { } found || number > found.Tabs.Count) return null;
+        var (tabs, current) = found;
+        var chosen = tabs[number - 1];
+        return chosen.Id == current.Id ? null : chosen.Target;
     }
 
     private AttachResult? EndOf(HostEvent hostEvent, string target, string name) => hostEvent.Kind switch

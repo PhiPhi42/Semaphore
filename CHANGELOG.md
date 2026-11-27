@@ -3,6 +3,18 @@
 Toutes les évolutions notables de Sémaphore sont consignées ici.
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement [SemVer](https://semver.org/lang/fr/).
 
+## [0.9.0] - 2026-11-27
+
+### Ajouté
+- **Panneau d'information pendant l'attache** (backend natif, Windows par défaut) : deux lignes en bas du terminal, comme la barre d'état de tmux. Ligne 1 : onglets numérotés des sessions du groupe (même ordre que `Ctrl+b n`/`p`), la courante en évidence (fg 235 / bg 180), pastille d'état (en cours, attend une réponse, inactive, terminée), troncature en gardant la courante visible. Ligne 2 : action attendue (`Needs`), nom, modèle, contexte (barre, pourcentage, tokens/max), agents actifs/total, forfait 5 h et 7 j, rappel des raccourcis ; ces éléments disparaissent par priorité quand la largeur manque.
+- Raccourcis `Ctrl+b 1` à `Ctrl+b 9` (aller à la session N) et `Ctrl+b s` (masquer / afficher le panneau, préférence `attachPanel` de `prefs.json`).
+- Le pseudo-terminal de la session reçoit `lignes − 2` ; sur le terminal du client, marge de défilement `CSI 1;n r` et panneau dessiné sur les deux dernières lignes. Filtre de sortie à état (`PanelOutputFilter`) : DECSTBM réécrit pour ne pas recouvrir le panneau, redessin après un effacement d'écran, `ESC c` ou un changement d'écran alternatif, jamais d'injection au milieu d'une séquence (coupée entre deux trames ou non), d'un caractère UTF-8, d'une mise à jour synchronisée (`?2026`) ni tant que le programme a un curseur sauvegardé non restauré. Les informations sont collectées toutes les 2 s sur un fil de fond ; une erreur de collecte laisse l'ancienne valeur. À la sortie, marge pleine et panneau effacé.
+- Panneau absent sous 12 lignes ou 40 colonnes (comportement précédent).
+
+### Modifié
+- `PrefixParser` : `Ctrl+b` suivi de `1`-`9` ou `s` (y compris sous les protocoles clavier kitty et `modifyOtherKeys`).
+- Les préférences (`prefs.json`) conservent aussi l'état du panneau.
+
 ## [0.8.0] - 2026-11-26
 
 ### Ajouté

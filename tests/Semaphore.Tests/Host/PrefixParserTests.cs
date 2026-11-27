@@ -27,6 +27,13 @@ public class PrefixParserTests
     [InlineData("\u00020", '0')]
     [InlineData("\u0002n", 'n')]
     [InlineData("\u0002p", 'p')]
+    [InlineData("\u0002s", 's')]
+    [InlineData("\u00021", '1')]
+    [InlineData("\u00025", '5')]
+    [InlineData("\u00029", '9')]
+    [InlineData("\u0002\u001b[53u", '5')]        // kitty : touche « 5 » sans modificateur
+    [InlineData("\u001b[98;5u\u001b[115u", 's')]  // kitty : Ctrl+b puis « s »
+    [InlineData("\u001b[27;5;98~9", '9')]          // modifyOtherKeys : Ctrl+b puis « 9 »
     public void Le_prefixe_suivi_d_une_commande_produit_la_commande_sans_rien_transmettre(string input, char command)
     {
         var events = Feed(new PrefixParser(), input);
@@ -254,5 +261,14 @@ public class PrefixParserTests
 
         // Coupé après « ESC[98; » : la séquence est partie au fil de l'eau (cas rare), jamais interprétée à moitié.
         Assert.Equal("\u001b[98;5u", Forwarded(first) + Forwarded(second).Substring(0, 2));
+    }
+
+    [Fact]
+    public void Ctrl_b_Ctrl_b_reste_un_vrai_Ctrl_b_et_les_chiffres_sans_prefixe_passent_intacts()
+    {
+        var events = Feed(new PrefixParser(), "12s\u0002\u0002 3");
+
+        Assert.Equal("12s\u0002 3", Forwarded(events));
+        Assert.Equal("", Commands(events));
     }
 }

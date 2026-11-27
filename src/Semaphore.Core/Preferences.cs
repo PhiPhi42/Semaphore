@@ -13,7 +13,8 @@ public enum DensityMode
 /// <summary>Préférences de l'utilisateur, mémorisées dans <c>prefs.json</c> (dossier de cache de Sémaphore).</summary>
 /// <param name="Density">Densité du tableau de bord.</param>
 /// <param name="Backend">Hébergement des sessions choisi par <c>sem backend</c> ; null = défaut de la plateforme.</param>
-public sealed record UserPreferences(DensityMode Density = DensityMode.Auto, BackendKind? Backend = null);
+/// <param name="AttachPanel">Panneau d'information en bas de l'écran pendant une attache (backend natif) ; <c>Ctrl+b s</c> le masque ou l'affiche.</param>
+public sealed record UserPreferences(DensityMode Density = DensityMode.Auto, BackendKind? Backend = null, bool AttachPanel = true);
 
 public sealed class PreferencesStore
 {
@@ -30,7 +31,8 @@ public sealed class PreferencesStore
             using var doc = JsonDocument.Parse(File.ReadAllBytes(_file));
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return new UserPreferences();
             var density = Read<DensityMode>(doc.RootElement, "density") ?? DensityMode.Auto;
-            return new UserPreferences(density, Read<BackendKind>(doc.RootElement, "backend"));
+            var panel = !doc.RootElement.TryGetProperty("attachPanel", out var p) || p.ValueKind != JsonValueKind.False; // absent ou illisible : affiché
+            return new UserPreferences(density, Read<BackendKind>(doc.RootElement, "backend"), panel);
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
@@ -55,8 +57,9 @@ public sealed class PreferencesStore
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
-            var values = new Dictionary<string, string> { ["density"] = preferences.Density.ToString().ToLowerInvariant() };
+            var values = new Dictionary<string, object> { ["density"] = preferences.Density.ToString().ToLowerInvariant() };
             if (preferences.Backend is { } backend) values["backend"] = backend.ToString().ToLowerInvariant();
+            if (!preferences.AttachPanel) values["attachPanel"] = false; // la valeur par défaut (affiché) n'est pas écrite
             // Écriture atomique : fichier temporaire puis remplacement, pour qu'un lecteur (ou un second sem) ne voie jamais un fichier tronqué.
             var temporary = $"{_file}.{Guid.NewGuid():N}.tmp";
             try

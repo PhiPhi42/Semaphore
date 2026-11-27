@@ -25,22 +25,26 @@ public sealed class NativeSessionBackend : ISessionBackend, IAttachingBackend
 {
     private readonly HostClient _client;
     private readonly IAttachTerminal? _terminal;
+    private readonly IAttachPanel? _panel;
     private AttachResult? _lastAttach;
 
     /// <param name="terminal">Terminal de l'utilisateur pour l'attache ; sans lui, <see cref="Go"/> échoue (usage sans terminal : tests).</param>
-    public NativeSessionBackend(HostClient client, IAttachTerminal? terminal = null)
+    /// <param name="panel">Panneau d'information affiché en bas du terminal pendant l'attache ; sans lui, la session occupe tout le terminal.</param>
+    public NativeSessionBackend(HostClient client, IAttachTerminal? terminal = null, IAttachPanel? panel = null)
     {
         _client = client;
         _terminal = terminal;
+        _panel = panel;
     }
 
     /// <summary>Backend de l'utilisateur courant ; <paramref name="hostCommand"/> (<c>sem host</c>, chemin complet en premier) permet de démarrer l'hôte à la demande.</summary>
-    public static NativeSessionBackend ForUser(IReadOnlyList<string>? hostCommand, HostPaths? paths = null, IAttachTerminal? terminal = null)
+    public static NativeSessionBackend ForUser(IReadOnlyList<string>? hostCommand, HostPaths? paths = null, IAttachTerminal? terminal = null,
+        IAttachPanel? panel = null)
     {
         paths ??= HostPaths.For();
         paths.EnsureDirectories(); // dossiers privés (0700) et vérifiés avant toute connexion : le client confie son environnement à l'hôte
         return new NativeSessionBackend(
-            new HostClient(paths.SocketPath, hostCommand is { Count: > 0 } ? () => HostLauncher.Start(hostCommand, paths) : null, verifySocket: true), terminal);
+            new HostClient(paths.SocketPath, hostCommand is { Count: > 0 } ? () => HostLauncher.Start(hostCommand, paths) : null, verifySocket: true), terminal, panel);
     }
 
     public string Name => "natif";
@@ -102,7 +106,7 @@ public sealed class NativeSessionBackend : ISessionBackend, IAttachingBackend
     public void Go(string target)
     {
         var terminal = _terminal ?? throw new SemException("L'attache à une session demande un terminal interactif.");
-        _lastAttach = new AttachClient(terminal, () => _client.Open(autoStart: false), List).Run(target);
+        _lastAttach = new AttachClient(terminal, () => _client.Open(autoStart: false), List, _panel).Run(target);
     }
 
     /// <summary>Quitter sem : les sessions continuent dans l'hôte. Sans attache en cours, simple demande de sortie.</summary>

@@ -35,8 +35,10 @@ else services.AddSingleton<IProcessTable, PsProcessTable>();
 if (backend.Kind == BackendKind.Native)
 {
     // L'hôte natif est lancé à la demande (« sem host »), le tableau de bord tourne dans le terminal de l'utilisateur (pas de poste de pilotage).
-    services.AddSingleton<ISessionBackend>(_ =>
-        NativeSessionBackend.ForUser(HostCommandLine.Build(HostPaths.For()), terminal: new ConsoleAttachTerminal()));
+    // Panneau d'attache : le catalogue dépend du backend, on ne le résout qu'à la première collecte (fil de fond de l'attache).
+    services.AddSingleton<ISessionBackend>(sp =>
+        NativeSessionBackend.ForUser(HostCommandLine.Build(HostPaths.For()), terminal: new ConsoleAttachTerminal(),
+            panel: new AttachPanel(() => sp.GetRequiredService<SessionCatalog>().Load(), sp.GetRequiredService<RateLimitStore>(), preferences, TimeProvider.System)));
 }
 else if (OperatingSystem.IsWindows())
 {
