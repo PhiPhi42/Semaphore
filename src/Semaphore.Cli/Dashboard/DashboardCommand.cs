@@ -43,6 +43,9 @@ public sealed class DashboardCommand : Command<DashboardSettings>
     private IReadOnlyList<SessionView> _sessions = [];
     private UsageReport? _usageReport;
     private string? _refreshError;
+    // Windows : entrée console en VT input pendant l'affichage (sinon la souris ne fonctionne pas) ; null ailleurs. Le scope en cours est restitué sur sortie anormale.
+    private readonly VtInputMode? _vtInput = VtInputMode.ForConsole();
+    private IDisposable? _vtScope;
     private string? _hostNotice;  // hôte d'une autre version encore actif (backend natif)
     private string? _exitMessage; // message affiché dans le shell après la sortie
     private int _version;
@@ -252,9 +255,9 @@ public sealed class DashboardCommand : Command<DashboardSettings>
     public IDisposable GuardTerminal()
     {
         var alternateScreen = _actions.HostLifecycle is not null;
-        ConsoleCancelEventHandler cancel = (_, _) => RestoreTerminal(alternateScreen);
-        EventHandler exit = (_, _) => RestoreTerminal(alternateScreen);
-        UnhandledExceptionEventHandler crash = (_, _) => RestoreTerminal(alternateScreen);
+        ConsoleCancelEventHandler cancel = (_, _) => RestoreInput(alternateScreen);
+        EventHandler exit = (_, _) => RestoreInput(alternateScreen);
+        UnhandledExceptionEventHandler crash = (_, _) => RestoreInput(alternateScreen);
         Console.CancelKeyPress += cancel;
         AppDomain.CurrentDomain.ProcessExit += exit;
         AppDomain.CurrentDomain.UnhandledException += crash;
@@ -274,6 +277,20 @@ public sealed class DashboardCommand : Command<DashboardSettings>
     /// <summary>Remise en état du terminal : souris coupée, retour à la ligne automatique, curseur, win32-input-mode coupé et, avec le backend natif, écran du shell.</summary>
     public static string RestoreSequence(bool alternateScreen) =>
         MouseDecoder.Disable + "\u001b[?7h\u001b[?25h\u001b[?9001l" + (alternateScreen ? "\u001b[?1049l" : "");
+
+    // Sortie anormale : le mode d'entrée de la console (s'il a été changé) est aussi restitué.
+    private void RestoreInput(bool alternateScreen)
+    {
+        try
+        {
+            Interlocked.Exchange(ref _vtScope, null)?.Dispose();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // la console est peut-être déjà fermée
+        }
+        RestoreTerminal(alternateScreen);
+    }
 
     private static void RestoreTerminal(bool alternateScreen)
     {
@@ -298,6 +315,7 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         {
             // Suivi souris (clics, molette) pendant l'affichage seulement : désactivé pendant les invites et à la sortie.
             // Retour à la ligne automatique coupé : une ligne pleine largeur ne fait jamais défiler l'écran.
+            _vtScope = _vtInput?.Enter();
             Console.Out.Write(MouseDecoder.Enable + FrameDiffer.DisableWrap);
             // Pas de Spectre Live : il réécrit tout l'écran à chaque rafraîchissement, ce qui sature une console lente (Windows Terminal). L'image est
             // rendue hors écran (rognée en bas à la hauteur du terminal) puis seules les lignes modifiées sont écrites, en un seul appel.
@@ -320,8 +338,10 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         }
         finally
         {
-            // Souris coupée, retour à la ligne rétabli, curseur sous l'image : les invites qui n'effacent pas l'écran (envoi, confirmation, pause…)
+            // Mode d'entrée d'origine rétabli avant toute invite (elles lisent le clavier), puis :
+            // souris coupée, retour à la ligne rétabli, curseur sous l'image : les invites qui n'effacent pas l'écran (envoi, confirmation, pause…)
             // s'impriment sous le tableau, pas dessus.
+            Interlocked.Exchange(ref _vtScope, null)?.Dispose();
             Console.Out.Write(MouseDecoder.Disable);
             Stdout.Write(Encoding.UTF8.GetBytes(differ.Exit()));
             Stdout.Flush();

@@ -85,7 +85,7 @@ public class MouseDecoderTests
     [Fact]
     public void Une_sequence_inconnue_est_ignoree_sans_bloquer()
     {
-        Assert.Null(Feed("\u001b[15~", out _).Read());   // touche de fonction non reconnue
+        Assert.Null(Feed("\u001b[99~", out _).Read());   // séquence non reconnue (F5, ESC[15~, est désormais traduite en touche)
         Assert.Null(Feed("\u001bx", out _).Read());      // Alt+x
     }
 

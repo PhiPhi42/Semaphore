@@ -230,6 +230,11 @@ internal static class WindowsConsole
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ReadConsoleW(IntPtr handle, [Out] char[] buffer, uint length, out uint read, IntPtr inputControl);
 
+    /// <summary>Mode d'entrée de la console, ou null si l'entrée n'est pas une console (redirigée).</summary>
+    internal static uint? GetInputMode() => GetConsoleMode(GetStdHandle(StdInput), out var mode) ? mode : null;
+
+    internal static void SetInputMode(uint mode) => SetConsoleMode(GetStdHandle(StdInput), mode);
+
     internal static IDisposable EnterRaw()
     {
         var input = GetStdHandle(StdInput);

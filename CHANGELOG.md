@@ -3,6 +3,12 @@
 Toutes les évolutions notables de Sémaphore sont consignées ici.
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement [SemVer](https://semver.org/lang/fr/).
 
+## [0.10.2] - 2026-11-27
+
+### Corrigé
+- **Les clics et la molette ne fonctionnaient pas au tableau de bord sous Windows** : sem demandait le suivi de la souris (`?1000h` `?1006h`) mais l'entrée de la console Windows n'était pas en mode « VT input » hors attache ; les clics arrivaient en événements console que `Console.ReadKey` ignore. Pendant l'affichage du tableau de bord, l'entrée console passe en VT input (`ENABLE_VIRTUAL_TERMINAL_INPUT`) avec `ENABLE_EXTENDED_FLAGS` et sans sélection rapide (`QUICK_EDIT`, qui capturerait les clics) ; `ENABLE_PROCESSED_INPUT` est gardé (Ctrl+C reste une interruption). Le mode d'origine est restitué exactement en quittant la boucle, avant toute invite ou action, et sur les sorties anormales (Ctrl+C, SIGTERM, exception non gérée). Aucun changement sous macOS, Linux et tmux.
+- En VT input, les touches arrivent en séquences : l'assemblage de l'entrée du tableau de bord les traduit en touches (flèches, Home/End sous leurs variantes `H`/`F`, `1~`/`4~`, `7~`/`8~`, PageUp/PageDown, Inser/Suppr, F1 à F12, Maj+Tab, modificateurs Maj/Alt/Ctrl) ; Entrée, Tab et Retour arrière sont reconnus même sans nom de touche, Échap seul reste Échap. Une séquence en `~` ne colle plus la touche suivante.
+
 ## [0.10.1] - 2026-11-27
 
 ### Ajouté

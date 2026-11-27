@@ -72,7 +72,7 @@ public sealed class InputAssembler
     /// <summary>Lit un événement (à n'appeler que si une touche est disponible). Renvoie null pour une séquence inconnue ignorée.</summary>
     public InputEvent? Read()
     {
-        var first = _read();
+        var first = Normalize(_read());
         if (first.KeyChar != '\u001b') return new InputEvent(first, null);
 
         // Une séquence arrive d'un bloc : si rien ne suit après un court instant, c'est la touche Échap.
@@ -84,21 +84,112 @@ public sealed class InputAssembler
         {
             var c = _read().KeyChar;
             sequence += c;
-            if (sequence.Length >= 3 && sequence.StartsWith("\u001b[<", StringComparison.Ordinal))
+            if (sequence.Length == 2)
             {
-                if (c is 'M' or 'm') break; // fin d'une séquence souris
+                if (c is '[' or 'O') continue; // CSI ou SS3
+                break; // Alt+touche ou autre : pas une séquence connue
             }
-            else if (sequence.Length >= 2 && sequence[1] != '[' && sequence[1] != 'O')
-            {
-                break; // pas une séquence CSI/SS3 : Alt+touche ou autre
-            }
-            else if (sequence.Length >= 3 && char.IsLetter(c) && sequence[1] is '[' or 'O')
-            {
-                break; // autre séquence CSI/SS3 terminée (touche de fonction non reconnue)
-            }
+            if (sequence[1] == 'O') break; // SS3 : un seul caractère final
+            if (c is >= '@' and <= '~') break; // CSI : l'octet final (M/m pour la souris, A-D, ~…) termine la séquence, rien ne colle à la touche suivante
         }
-        return MouseDecoder.TryParse(sequence, out var mouse) ? new InputEvent(null, mouse) : null;
+        if (MouseDecoder.TryParse(sequence, out var mouse)) return new InputEvent(null, mouse);
+        return KeySequence.TryDecode(sequence, out var key) ? new InputEvent(key, null) : null;
     }
+
+    // Entrée en « VT input » (console Windows) : Entrée, Tab, Retour arrière et Échap arrivent comme des caractères, sans toujours porter leur ConsoleKey.
+    private static ConsoleKeyInfo Normalize(ConsoleKeyInfo key)
+    {
+        var named = key.KeyChar switch
+        {
+            '\r' => ConsoleKey.Enter,
+            '\t' => ConsoleKey.Tab,
+            '\b' or '\u007f' => ConsoleKey.Backspace,
+            '\u001b' => ConsoleKey.Escape,
+            _ => key.Key
+        };
+        return named == key.Key
+            ? key
+            : new ConsoleKeyInfo(key.KeyChar, named, key.Modifiers.HasFlag(ConsoleModifiers.Shift), key.Modifiers.HasFlag(ConsoleModifiers.Alt), key.Modifiers.HasFlag(ConsoleModifiers.Control));
+    }
+}
+
+/// <summary>
+/// Traduit les séquences VT des touches de navigation (reçues telles quelles quand l'entrée console est en VT input) en <see cref="ConsoleKeyInfo"/> : flèches,
+/// Home/End (<c>H</c>/<c>F</c>, <c>1~</c>/<c>4~</c>, <c>7~</c>/<c>8~</c>), PageUp/PageDown, Inser/Suppr, F1 à F12, Maj+Tab ; les modificateurs sont le second paramètre
+/// (<c>;2</c> Maj, <c>;3</c> Alt, <c>;5</c> Ctrl, additionnés).
+/// </summary>
+public static class KeySequence
+{
+    public static bool TryDecode(string sequence, out ConsoleKeyInfo key)
+    {
+        key = default;
+        if (sequence.Length < 3 || sequence[0] != '\u001b') return false;
+        var final = sequence[^1];
+
+        if (sequence[1] == 'O') // SS3 : ESC O A, ESC O H, ESC O P (F1)…
+        {
+            if (sequence.Length != 3 || LetterKey(final) is not { } ss3) return false;
+            key = new ConsoleKeyInfo('\0', ss3, false, false, false);
+            return true;
+        }
+        if (sequence[1] != '[') return false;
+
+        var parameters = sequence[2..^1];
+        if (parameters.Any(c => c is not (>= '0' and <= '9') and not ';')) return false; // « ? », « < » : pas une touche (souris, réponses du terminal)
+        var parts = parameters.Split(';');
+        if (parts.Length > 2) return false;
+        var number = parts[0].Length > 0 && int.TryParse(parts[0], out var n) ? n : 1;
+        var modifier = parts.Length > 1 && parts[1].Length > 0 && int.TryParse(parts[1], out var m) ? m : 1;
+        var mask = Math.Max(0, modifier - 1); // 1 Maj, 2 Alt, 4 Ctrl
+
+        var shift = (mask & 1) != 0;
+        ConsoleKey? named;
+        if (final == '~') named = TildeKey(number);
+        else if (final == 'Z') (named, shift) = (ConsoleKey.Tab, true); // Maj+Tab
+        else named = LetterKey(final);
+        if (named is not { } consoleKey) return false;
+
+        key = new ConsoleKeyInfo('\0', consoleKey, shift, (mask & 2) != 0, (mask & 4) != 0);
+        return true;
+    }
+
+    private static ConsoleKey? LetterKey(char final) => final switch
+    {
+        'A' => ConsoleKey.UpArrow,
+        'B' => ConsoleKey.DownArrow,
+        'C' => ConsoleKey.RightArrow,
+        'D' => ConsoleKey.LeftArrow,
+        'H' => ConsoleKey.Home,
+        'F' => ConsoleKey.End,
+        'P' => ConsoleKey.F1,
+        'Q' => ConsoleKey.F2,
+        'R' => ConsoleKey.F3,
+        'S' => ConsoleKey.F4,
+        _ => null
+    };
+
+    private static ConsoleKey? TildeKey(int number) => number switch
+    {
+        1 or 7 => ConsoleKey.Home,
+        2 => ConsoleKey.Insert,
+        3 => ConsoleKey.Delete,
+        4 or 8 => ConsoleKey.End,
+        5 => ConsoleKey.PageUp,
+        6 => ConsoleKey.PageDown,
+        11 => ConsoleKey.F1,
+        12 => ConsoleKey.F2,
+        13 => ConsoleKey.F3,
+        14 => ConsoleKey.F4,
+        15 => ConsoleKey.F5,
+        17 => ConsoleKey.F6,
+        18 => ConsoleKey.F7,
+        19 => ConsoleKey.F8,
+        20 => ConsoleKey.F9,
+        21 => ConsoleKey.F10,
+        23 => ConsoleKey.F11,
+        24 => ConsoleKey.F12,
+        _ => null
+    };
 }
 
 /// <summary>Règle de clic : un clic sur la ligne déjà sélectionnée l'ouvre (un double-clic = sélection puis ouverture).</summary>
