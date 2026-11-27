@@ -135,17 +135,20 @@ public sealed class AttachClient
         try
         {
             var (cols, rows) = _terminal.Size;
-            var hosted = surface.Available ? SafeList() : null;
-            var ptyRows = surface.Configure(target, cols, rows, hosted is null ? null : new AttachPanelInfo(hosted, [], null));
+            var hosted = SafeList(); // une seule lecture de l'hôte pour l'attache : taille du pseudo-terminal, nom, panneau
+            var ptyRows = surface.Configure(target, cols, rows, surface.Available && hosted is not null ? new AttachPanelInfo(hosted, [], null) : null);
             channel.Send(new HostRequest { Op = HostOps.Attach, Target = target, Cols = cols, Rows = ptyRows });
             var response = ReadResponse(channel) ?? throw new SemException("L'hôte de sessions a fermé la connexion.");
             if (!response.Ok) throw new SemException(response.Error ?? "L'hôte de sessions a refusé l'attache.");
             target = response.Target ?? target; // l'identifiant donné peut désigner la session par son Id
 
-            var name = DisplayName(target);
+            var name = DisplayName(target, hosted);
             Write("\u001b[2J\u001b[H" + $"\u001b]0;{TextSanitizer.StripControl($"sem · {name} — {ReturnHint.Shortcut} tableau de bord")}\u0007");
             surface.Paint();
-            Redraw(channel, target, cols, ptyRows);
+            // Chaque redimensionnement fait tout redessiner à Claude Code (coûteux sous Windows) : l'attache à la taille voulue en est déjà un quand le
+            // pseudo-terminal n'avait pas cette taille ; le coup de colonnes − 1 n'est utile que s'il l'avait déjà (ou si on ne le sait pas).
+            var current = hosted?.FirstOrDefault(s => s.Target == target || s.Id == target);
+            if (current is not { Cols: > 0, Rows: > 0 } || (current.Cols, current.Rows) == (cols, ptyRows)) Redraw(channel, target, cols, ptyRows);
             return Relay(channel, target, name, surface);
         }
         finally
@@ -407,17 +410,10 @@ public sealed class AttachClient
         _ => null
     };
 
-    private string DisplayName(string target)
+    private static string DisplayName(string target, IReadOnlyList<HostedSession>? hosted)
     {
-        try
-        {
-            var session = _list().FirstOrDefault(s => s.Target == target || s.Id == target);
-            return TextSanitizer.StripControl(string.IsNullOrWhiteSpace(session?.DisplayName) ? session?.Title ?? target : session.DisplayName);
-        }
-        catch (SemException)
-        {
-            return target; // le titre est cosmétique
-        }
+        var session = hosted?.FirstOrDefault(s => s.Target == target || s.Id == target); // le titre est cosmétique : sans liste, la cible
+        return TextSanitizer.StripControl(string.IsNullOrWhiteSpace(session?.DisplayName) ? session?.Title ?? target : session.DisplayName);
     }
 
     private static HostResponse? ReadResponse(IHostChannel channel)

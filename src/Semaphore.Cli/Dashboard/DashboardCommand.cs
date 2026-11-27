@@ -1,3 +1,4 @@
+using System.Text;
 using Semaphore.Cli.Commands;
 using Semaphore.Cli.Rendering;
 using Semaphore.Core;
@@ -160,34 +161,25 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         {
             // Suivi souris (clics, molette) pendant l'affichage seulement : désactivé pendant les invites et à la sortie.
             Console.Out.Write(MouseDecoder.Enable);
-            AnsiConsole.Live(Render()).AutoClear(false).Cropping(VerticalOverflowCropping.Bottom).Start(live =>
-            {
-                var shownVersion = Volatile.Read(ref _version);
-                while (result == Key.None && !ct.IsCancellationRequested)
+            // Pas de Spectre Live : il réécrit tout l'écran à chaque rafraîchissement, ce qui sature une console lente (Windows Terminal). L'image est
+            // rendue hors écran (rognée en bas à la hauteur du terminal) puis seules les lignes modifiées sont écrites, en un seul appel.
+            var differ = new FrameDiffer();
+            var offscreen = new OffscreenRenderer(AnsiConsole.Console);
+            new LiveLoop(
+                inputAvailable: () => Console.KeyAvailable,
+                handleInput: () =>
                 {
-                    var redraw = false;
-                    if (Console.KeyAvailable)
-                    {
-                        var input = _input.Read();
-                        if (input is { Key: { } key }) result = OnKey(key);
-                        else if (input is { Mouse: { } mouse }) result = OnMouse(mouse);
-                        redraw = true;
-                    }
-                    else if (shownVersion != Volatile.Read(ref _version))
-                    {
-                        shownVersion = Volatile.Read(ref _version);
-                        redraw = true;
-                    }
-
-                    if (redraw)
-                    {
-                        live.UpdateTarget(Render());
-                        live.Refresh();
-                        continue;
-                    }
-                    Thread.Sleep(40);
-                }
-            });
+                    var input = _input.Read();
+                    if (input is { Key: { } key }) result = OnKey(key);
+                    else if (input is { Mouse: { } mouse }) result = OnMouse(mouse);
+                    return result != Key.None;
+                },
+                version: () => Volatile.Read(ref _version),
+                size: () => (Console.WindowWidth, Console.WindowHeight),
+                invalidate: differ.Invalidate,
+                draw: () => Draw(differ, offscreen),
+                cancelled: () => ct.IsCancellationRequested,
+                idle: () => Thread.Sleep(40)).Run();
         }
         finally
         {
@@ -327,6 +319,17 @@ public sealed class DashboardCommand : Command<DashboardSettings>
     }
 
     // ---- rendu ---------------------------------------------------------------------------------------------------
+
+    private static readonly Stream Stdout = Console.OpenStandardOutput();
+
+    private void Draw(FrameDiffer differ, OffscreenRenderer offscreen)
+    {
+        var (width, height) = (Console.WindowWidth, Console.WindowHeight);
+        var text = differ.Update(offscreen.Render(Render(), width, height));
+        if (text.Length == 0) return; // image identique : rien à écrire
+        Stdout.Write(Encoding.UTF8.GetBytes(text)); // un seul appel d'écriture (Console.Out découpe par blocs de 256 caractères)
+        Stdout.Flush();
+    }
 
     private IRenderable Render()
     {

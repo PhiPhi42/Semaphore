@@ -98,11 +98,12 @@ public sealed class AgentsClient
     /// Sessions connues de claude. Avec <paramref name="includeAll"/> (<c>--all</c>), les sessions en arrière-plan arrêtées
     /// sont incluses. Chaque variante a son cache ; un échec garde le dernier bon résultat.
     /// </summary>
-    public IReadOnlyList<AgentEntry> List(bool includeAll = false)
+    /// <param name="maxAge">Âge toléré du dernier résultat (par défaut le délai de cache habituel) : un appelant moins exigeant (panneau d'attache) évite des appels coûteux.</param>
+    public IReadOnlyList<AgentEntry> List(bool includeAll = false, TimeSpan? maxAge = null)
     {
         var cache = includeAll ? _all : _plain;
         var now = _time.GetUtcNow();
-        if (now - cache.At < _ttl) return cache.Items;
+        if (now - cache.At < (maxAge is { } tolerated && tolerated > _ttl ? tolerated : _ttl)) return cache.Items;
 
         cache.At = now;
         var claude = _locate();

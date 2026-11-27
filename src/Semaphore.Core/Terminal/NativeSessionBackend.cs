@@ -179,7 +179,9 @@ public sealed class NativeSessionBackend : ISessionBackend, IAttachingBackend
             ForegroundCommand = info.ForegroundCommand,
             StartCommand = info.StartCommand,
             WorkingDirectory = info.Cwd,
-            Exited = info.Exited
+            Exited = info.Exited,
+            Cols = info.Cols,
+            Rows = info.Rows
         };
     }
 }

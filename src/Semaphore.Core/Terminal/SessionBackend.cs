@@ -61,6 +61,11 @@ public sealed record HostedSession
     /// <summary>Le processus hébergé est terminé mais la session reste affichée (tmux : <c>remain-on-exit</c>).</summary>
     public bool Exited { get; init; }
 
+    /// <summary>Taille actuelle du pseudo-terminal (backend natif ; 0 si inconnue) : l'attache sait ainsi si un redimensionnement suffira à faire redessiner le programme.</summary>
+    public int Cols { get; init; }
+
+    public int Rows { get; init; }
+
     /// <summary>L'entrée est momentanément captée par l'affichage (tmux : mode copie/défilement) : y écrire serait trompeur.</summary>
     public bool InputBlocked { get; init; }
 }

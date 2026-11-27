@@ -41,24 +41,27 @@ public sealed class SessionCatalog
     public string? Warning => _agents.LastError;
 
     /// <summary>Toutes les sessions, avec transcriptions et état fourni par <c>claude agents</c>.</summary>
-    public IReadOnlyList<SessionView> Load() => LoadWhere(null);
+    public IReadOnlyList<SessionView> Load() => LoadWhere(null, null);
+
+    /// <summary>Âge toléré de <c>claude agents</c> pour le panneau d'attache : l'état vient des fichiers de session et des transcriptions, cet appel (~0,5 s, plus sous Windows) est rare.</summary>
+    public static readonly TimeSpan PanelAgentsMaxAge = TimeSpan.FromSeconds(15);
 
     /// <summary>
     /// Comme <see cref="Load"/>, limité aux sessions hébergées dans ces fenêtres (<see cref="SessionView.TmuxTarget"/>) : seules celles-là sont complétées
     /// (transcription, agents), ce qui évite de relire toutes les transcriptions pour un panneau qui n'en montre que quelques-unes.
     /// </summary>
     public IReadOnlyList<SessionView> LoadForTargets(IReadOnlyCollection<string> targets) =>
-        LoadWhere(v => v.TmuxTarget is { } t && targets.Contains(t));
+        LoadWhere(v => v.TmuxTarget is { } t && targets.Contains(t), PanelAgentsMaxAge);
 
-    private IReadOnlyList<SessionView> LoadWhere(Func<SessionView, bool>? keep)
+    private IReadOnlyList<SessionView> LoadWhere(Func<SessionView, bool>? keep, TimeSpan? agentsMaxAge)
     {
-        lock (_gate) return LoadLocked(keep);
+        lock (_gate) return LoadLocked(keep, agentsMaxAge);
     }
 
-    private IReadOnlyList<SessionView> LoadLocked(Func<SessionView, bool>? keep)
+    private IReadOnlyList<SessionView> LoadLocked(Func<SessionView, bool>? keep, TimeSpan? agentsMaxAge = null)
     {
         var agents = new Dictionary<string, AgentEntry>(StringComparer.OrdinalIgnoreCase);
-        foreach (var agent in _agents.List(includeAll: true)) agents[agent.SessionId] = agent; // doublon : le dernier gagne
+        foreach (var agent in _agents.List(includeAll: true, maxAge: agentsMaxAge)) agents[agent.SessionId] = agent; // doublon : le dernier gagne
 
         // claude agents fait foi : une session bg qu'il ne connaît pas est une réserve du démon (bg-spare), jamais affichée.
         // Sans résultat de claude agents (indisponible, jamais obtenu), on ne peut pas conclure : on affiche tout.

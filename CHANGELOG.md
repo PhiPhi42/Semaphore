@@ -3,6 +3,13 @@
 Toutes les évolutions notables de Sémaphore sont consignées ici.
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement [SemVer](https://semver.org/lang/fr/).
 
+## [0.9.1] - 2026-11-27
+
+### Modifié
+- **Tableau de bord : rendu différentiel** (lenteurs sous Windows Terminal). Spectre Live réécrivait tout l'écran à chaque touche ; l'image est maintenant rendue hors écran, comparée à la précédente, et seules les lignes modifiées sont écrites (positionnement, ligne, effacement de fin de ligne) en un seul appel d'écriture ; rien n'est écrit si l'image est identique. Toutes les entrées disponibles sont traitées avant un seul rendu (rafale de flèches). Image complète après un effacement, un changement de taille ou le retour d'une action. Ordre de grandeur (120x40, 12 sessions) : image complète ≈ 5 Ko, changement de ligne sélectionnée ≈ 0,4 Ko.
+- **Attache : un seul redimensionnement du pseudo-terminal** (Claude Code redessine tout à chaque redimensionnement). L'hôte indique la taille actuelle de chaque pseudo-terminal ; s'il n'a pas la taille voulue (y compris l'ajustement « lignes − 2 » du panneau), l'attache à la bonne taille suffit ; le coup de colonnes − 1 n'est conservé que si la taille est déjà la bonne (ou inconnue). L'hôte n'est plus interrogé qu'une fois à l'attache (taille, titre, panneau).
+- **Panneau d'attache : `claude agents` au plus toutes les 15 s** (l'appel est coûteux sous Windows) ; l'état vient des fichiers de session et des transcriptions le reste du temps. Le tableau de bord garde son délai de 5 s.
+
 ## [0.9.0] - 2026-11-27
 
 ### Ajouté
