@@ -20,7 +20,7 @@ namespace Semaphore.Core.Terminal;
 /// (sem pilote la souris du terminal : le panneau est affiché) et suivis dans tous les cas (<see cref="Mouse"/>).
 /// </para>
 /// Seules les séquences CSI dont les paramètres sont encore des chiffres et des points-virgules (si <see cref="ContentRows"/> est positif : DECSTBM) ou qui commencent
-/// par « ? » (modes) sont retenues (candidates à la réécriture) ; tout le reste est transmis au fil de l'eau. <c>CAN</c> et <c>SUB</c> annulent la séquence en cours. Classe pure, non thread-safe : l'appelant sérialise les appels.
+/// par « ? » quand les modes souris sont retirés sont retenues (candidates à la réécriture) ; tout le reste est transmis au fil de l'eau. <c>CAN</c> et <c>SUB</c> annulent la séquence en cours. Classe pure, non thread-safe : l'appelant sérialise les appels.
 /// </summary>
 public sealed class PanelOutputFilter
 {
@@ -292,8 +292,9 @@ public sealed class PanelOutputFilter
                 _params.Append((char)b);
                 if (_params.Length == 1 && b == '?') _privateMode = true;
                 var digit = b is >= (byte)'0' and <= (byte)'9' || b == ';';
-                // Candidate à la réécriture : modes privés (« ?1000 »…) toujours, DECSTBM seulement si des lignes sont réservées (sans panneau, rien n'est retenu).
-                var candidate = _privateMode ? digit || (b == '?' && _params.Length == 1) : digit && ContentRows > 0;
+                // Candidate à la réécriture : modes privés (« ?1000 »…) seulement si les demandes de mode souris sont retirées (sem pilote la souris), DECSTBM seulement si des
+                // lignes sont réservées. Sinon rien n'est retenu : les modes sont suivis au passage et la séquence part sans attendre.
+                var candidate = _privateMode ? InterceptMouse && (digit || (b == '?' && _params.Length == 1)) : digit && ContentRows > 0;
                 if (_withhold && !candidate) _withhold = false; // plus candidate à la réécriture
                 if (_withhold) _held.Add(b);
                 else

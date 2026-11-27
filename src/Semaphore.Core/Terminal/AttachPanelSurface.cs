@@ -34,7 +34,16 @@ internal sealed class AttachPanelSurface
     private MouseModes? _terminalMouse; // modes souris que sem a demandés au terminal (null : on ne sait pas, tout réécrire)
     private bool _mouseDirty;
     private int _columns, _rows, _panelRows = AttachPanelLayout.NormalRows;
-    private bool _enabled, _usageWanted, _active, _usageActive, _usageRefused, _marginSet, _drawPending, _marginPending, _closed;
+    private bool _enabled, _usageWanted, _mouseCapture, _capture, _usageActive, _usageRefused, _marginSet, _drawPending, _marginPending;
+    private volatile bool _active, _closed;
+
+    // Lus par le fil d'entrée sans le verrou (une écriture de sortie bloquée ne doit jamais bloquer la saisie, Ctrl+b d compris) : instantanés publiés sous le verrou.
+    private sealed record HitState(int Top, int Bottom, IReadOnlyList<PanelZone> Zones);
+
+    private sealed record MouseSnapshot(MouseModes Modes);
+
+    private volatile HitState? _hit;                      // non nul : sem capture la souris (panneau affiché, capture voulue, attache en cours)
+    private volatile MouseSnapshot _mouse = new(default); // modes souris demandés par la session
 
     internal AttachPanelSurface(IAttachTerminal terminal, IAttachPanel? panel, TimeProvider? time = null)
     {
@@ -64,45 +73,31 @@ internal sealed class AttachPanelSurface
         }
     }
 
-    /// <summary>sem pilote la souris du terminal (panneau affiché, attache en cours) : les événements souris sont à lui avant d'être, éventuellement, à la session.</summary>
-    internal bool MouseActive
-    {
-        get
-        {
-            lock (_gate) return _active && !_closed;
-        }
-    }
+    /// <summary>
+    /// sem pilote la souris du terminal (panneau affiché, capture de la souris voulue, attache en cours) : les événements souris sont à lui avant d'être, éventuellement,
+    /// à la session. Sans verrou.
+    /// </summary>
+    internal bool MouseActive => _hit is not null;
 
     /// <summary>
     /// Que se trouve-t-il sous le point (colonne <paramref name="x"/>, ligne <paramref name="y"/>, à partir de 1) ? Dans le panneau (<c>InPanel</c>), avec la zone
-    /// cliquable éventuelle ; hors du panneau, c'est l'écran de la session (mêmes coordonnées : le panneau est en bas).
+    /// cliquable éventuelle ; hors du panneau, c'est l'écran de la session (mêmes coordonnées : le panneau est en bas). Sans verrou.
     /// </summary>
     internal (bool InPanel, PanelZone? Zone) HitTest(int x, int y)
     {
-        lock (_gate)
-        {
-            if (!_active || _closed) return (false, null);
-            var top = _rows - _panelRows + 1;
-            if (y < top || y > _rows) return (false, null);
-            var row = y - top;
-            return (true, _zones.FirstOrDefault(z => z.Row == row && x - 1 >= z.Start && x - 1 < z.End));
-        }
+        var hit = _hit;
+        if (hit is null || y < hit.Top || y > hit.Bottom) return (false, null);
+        var row = y - hit.Top;
+        return (true, hit.Zones.FirstOrDefault(z => z.Row == row && x - 1 >= z.Start && x - 1 < z.End));
     }
 
-    /// <summary>Modes souris actuellement demandés par la session (suivis même quand sem pilote la souris).</summary>
-    internal MouseModes SessionMouseModes
-    {
-        get
-        {
-            lock (_gate) return _filter.Mouse;
-        }
-    }
+    /// <summary>Modes souris actuellement demandés par la session (suivis même quand sem pilote la souris). Sans verrou.</summary>
+    internal MouseModes SessionMouseModes => _mouse.Modes;
 
-    /// <summary>L'événement souris encodé comme la session l'a demandé, ou null (elle n'a demandé aucun suivi, ou l'événement n'est pas de ceux qu'elle veut).</summary>
-    internal byte[]? EncodeForSession(MouseReport report)
-    {
-        lock (_gate) return _filter.Mouse.Encode(report);
-    }
+    /// <summary>L'événement souris encodé comme la session l'a demandé, ou null (elle n'a demandé aucun suivi, ou l'événement n'est pas de ceux qu'elle veut). Sans verrou.</summary>
+    internal byte[]? EncodeForSession(MouseReport report) => _mouse.Modes.Encode(report);
+
+    private void PublishHit() => _hit = _capture && !_closed ? new HitState(_rows - _panelRows + 1, _rows, _zones) : null;
 
     /// <summary>Lignes du pseudo-terminal pour la taille actuelle du terminal.</summary>
     internal int PtyRowsNow
@@ -136,10 +131,11 @@ internal sealed class AttachPanelSurface
             {
                 _enabled = _panel?.Enabled ?? false;
                 _usageWanted = _panel?.UsageMode ?? false;
+                _mouseCapture = _panel?.MouseCapture ?? false;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                (_enabled, _usageWanted) = (true, false); // préférences illisibles : panneau normal affiché
+                (_enabled, _usageWanted, _mouseCapture) = (true, false, true); // préférences illisibles : panneau normal affiché, souris capturée
             }
             Update();
             return PtyRowsLocked();
@@ -163,12 +159,16 @@ internal sealed class AttachPanelSurface
         lock (_gate)
         {
             if (_closed) return;
-            // Toujours filtré : ?9001h (win32-input-mode) n'atteint jamais le terminal du client, panneau ou non ; sans panneau, rien d'autre n'est réécrit.
+            // Toujours filtrée : les modes souris demandés par la session sont suivis (et retirés quand sem pilote la souris) ; sans panneau, rien d'autre n'est réécrit.
             var filtered = _filter.Process(payload);
+            if (_filter.MouseChanged || _filter.TerminalReset) _mouse = new MouseSnapshot(_filter.Mouse);
             if (_active)
             {
                 _drawPending |= _filter.RedrawRequested;
                 _marginPending |= _filter.MarginLost;
+            }
+            if (_capture)
+            {
                 if (_filter.TerminalReset) _terminalMouse = null; // un reset complet a effacé la souris demandée par sem
                 _mouseDirty |= _filter.MouseChanged || _filter.TerminalReset;
             }
@@ -233,8 +233,26 @@ internal sealed class AttachPanelSurface
             Relayout(columns, rows);
             ptyRows = PtyRowsLocked();
         }
-        Save(enabled: enabled, usage: null);
+        Save(enabled: enabled, usage: null, mouse: null);
         return ptyRows;
+    }
+
+    /// <summary>
+    /// <c>Ctrl+b m</c> : le panneau capture la souris ou la laisse à la session (préférence mémorisée). Désactivée, les onglets ne sont plus cliquables et les modes souris
+    /// de la session sont relayés directement, comme avant 0.11.0. La taille du pseudo-terminal ne change pas.
+    /// </summary>
+    internal void ToggleMouse()
+    {
+        bool capture;
+        lock (_gate)
+        {
+            if (_closed) return;
+            _mouseCapture = !_mouseCapture;
+            capture = _mouseCapture;
+            Update();
+            Flush([]);
+        }
+        Save(enabled: null, usage: null, mouse: capture);
     }
 
     /// <summary>
@@ -255,17 +273,18 @@ internal sealed class AttachPanelSurface
             Relayout(columns, rows);
             ptyRows = PtyRowsLocked();
         }
-        Save(enabled: showed ? true : null, usage: usage);
+        Save(enabled: showed ? true : null, usage: usage, mouse: null);
         return ptyRows;
     }
 
-    private void Save(bool? enabled, bool? usage)
+    private void Save(bool? enabled, bool? usage, bool? mouse)
     {
         try
         {
             if (_panel is null) return;
             if (enabled is { } e) _panel.Enabled = e;
             if (usage is { } u) _panel.UsageMode = u;
+            if (mouse is { } m) _panel.MouseCapture = m;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -283,6 +302,7 @@ internal sealed class AttachPanelSurface
         {
             if (_closed) return;
             _closed = true;
+            _hit = null;
             var text = new StringBuilder();
             if (_marginSet) text.Append(ReleaseText(clearPanel: true, saveCursor: false));
             text.Append(reenterAlternateScreen);
@@ -319,31 +339,36 @@ internal sealed class AttachPanelSurface
     }
 
     // Recalcule si le panneau est affiché (préférence, taille), son mode et sa hauteur, et prépare ce qu'il montre ; le filtre repart de zéro quand le
-    // panneau apparaît.
+    // panneau apparaît (les octets qu'il retenait sont écrits, jamais jetés).
     private void Update()
     {
         var was = _active;
+        var wasCapture = _capture;
         _active = _panel is not null && _enabled && _rows >= MinRows && _columns >= MinColumns;
+        _capture = _active && _mouseCapture;
         _usageRefused = _active && _usageWanted && _rows < AttachPanelLayout.UsageMinRows;
         _usageActive = _active && _usageWanted && !_usageRefused;
         _panelRows = _usageActive ? AttachPanelLayout.UsageRows : AttachPanelLayout.NormalRows;
         _filter.ContentRows = _active ? _rows - _panelRows : 0;
-        _filter.InterceptMouse = _active; // panneau affiché : sem pilote la souris du terminal, les demandes de la session sont suivies mais pas relayées
-        if (_active && !was)
+        _filter.InterceptMouse = _capture; // sem pilote la souris du terminal : les demandes de la session sont suivies mais pas relayées
+        if (_active != was)
         {
-            _filter.Reset();
+            var held = _filter.Reset(); // octets d'une séquence retenue : transmis tels quels, quel que soit le sens du changement
+            if (held.Length > 0) _terminal.Write(held);
+            if (!_active) _drawPending = _marginPending = false;
+        }
+        if (_capture && !wasCapture)
+        {
             (_terminalMouse, _mouseDirty) = (null, true); // on ne sait pas ce que la session avait demandé au terminal : tout réécrire
         }
-        if (!_active && was)
+        else if (!_capture && wasCapture)
         {
-            var held = _filter.Reset(); // octets d'une séquence retenue : transmis tels quels
-            if (held.Length > 0) _terminal.Write(held);
-            _drawPending = _marginPending = false;
             // La souris du terminal est rendue à la session : exactement les modes qu'elle a demandés (relayés directement à partir de maintenant).
             _terminal.Write(Encoding.ASCII.GetBytes(_filter.Mouse.Absolute()));
             (_terminalMouse, _mouseDirty) = (null, false);
         }
         if (_active) Render();
+        PublishHit();
     }
 
     private void Render()
@@ -353,6 +378,7 @@ internal sealed class AttachPanelSurface
         {
             var frame = _panel.RenderFrame(_info, _target, _columns, _usageActive, _usageRefused); // une erreur de rendu laisse le panneau précédent (cosmétique)
             (_lines, _zones) = (frame.Lines, frame.Zones);
+            PublishHit();
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -392,7 +418,7 @@ internal sealed class AttachPanelSurface
         }
         var safe = _filter.Safe;
         var draw = safe && (_drawPending || _marginPending);
-        var mouse = safe ? TakeMouseText() : [];
+        var mouse = safe && _capture ? TakeMouseText() : [];
         if (!draw && mouse.Length == 0)
         {
             if (filtered.Length > 0) _terminal.Write(filtered);

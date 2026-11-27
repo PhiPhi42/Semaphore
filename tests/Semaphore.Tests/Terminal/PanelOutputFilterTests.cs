@@ -74,8 +74,8 @@ public class PanelOutputFilterTests
     {
         var filter = Filter();
 
-        Assert.Equal("", Run(filter, $"{Esc}[?20")); // mode privé : retenu (un mode souris ou 9001 est à retirer), jamais perdu
-        Assert.Equal($"{Esc}[?2025h", Run(filter, "25h"));
+        Assert.Equal($"{Esc}[?20", Run(filter, $"{Esc}[?20")); // mode privé sans interception : rien n'est retenu (le suivi des modes se fait au passage)
+        Assert.Equal("25h", Run(filter, "25h"));
         Assert.Equal($"{Esc}[<5", Run(filter, $"{Esc}[<5")); // autre préfixe : jamais retenu
         Assert.Equal($"{Esc}]0;titre", Run(filter, $"{Esc}]0;titre"));
         Assert.Equal("\u0007ok", Run(filter, "\u0007ok"));

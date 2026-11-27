@@ -40,6 +40,7 @@ public class AttachPanelTests
         internal bool? CancelledOnReturn { get; private set; }
         public bool Enabled { get; set; } = true;
         public bool UsageMode { get; set; }
+        public bool MouseCapture { get; set; } = true;
 
         /// <summary>Rapport renvoyé par chaque collecte (simule l'usage calculé en mode usage).</summary>
         internal Semaphore.Core.Usage.UsageReport? CollectedUsage { get; set; }

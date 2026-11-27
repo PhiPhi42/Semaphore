@@ -103,6 +103,7 @@ public class BackendSelectionTests
         var shown = new PreferencesStore(dir.Combine("cfg")).Load();
 
         Assert.True(initial.AttachPanel);
+        Assert.True(initial.AttachMouse); // la capture de la souris est active par défaut
         Assert.Equal(new UserPreferences(DensityMode.Compact, BackendKind.Native, AttachPanel: false), hidden);
         Assert.Equal(new UserPreferences(DensityMode.Compact, BackendKind.Native), shown);
     }

@@ -6,8 +6,7 @@ namespace Semaphore.Cli.Rendering;
 /// <summary>Apparence du tableau des sessions.</summary>
 /// <param name="Roomy">Bordure légère et marges de 2 (sinon : sans bordure, marges minimales, une ligne par session).</param>
 /// <param name="Highlight">Ligne sélectionnée en couleur sur toute sa largeur (en plus de ▶).</param>
-/// <param name="RowSeparators">Une ligne vide entre les sessions.</param>
-public sealed record TableStyle(bool Roomy, bool Highlight = false, bool RowSeparators = false)
+public sealed record TableStyle(bool Roomy, bool Highlight = false)
 {
     public static readonly TableStyle Compact = new(false);
     /// <summary>Pour <c>sem ls</c> : bordure légère, marges de 2, pas d'espace entre les sessions.</summary>
@@ -133,7 +132,6 @@ public static class SessionTable
         for (var i = 0; i < sessions.Count; i++)
         {
             var s = sessions[i];
-            if (i > 0 && style.RowSeparators) table.AddEmptyRow(); // (non utilisé par le tableau de bord : une ligne par session)
             var selected = s.Id == selectedId;
             var highlight = selected && style.Highlight;
             var name = Fmt.Safe(s.Name, layout.NameWidth - 2);

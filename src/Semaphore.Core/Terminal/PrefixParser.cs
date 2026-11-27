@@ -47,6 +47,13 @@ public sealed class PrefixParser
     private string _params = "";
     private int _skip;
     private readonly List<byte> _seq = []; // séquence d'échappement en cours, retenue jusqu'à sa fin
+    /// <summary>win32-input-mode : touche de commande dont le relâchement, encore à venir, n'est pas relayé. Reporté d'une attache à la suivante (<c>Ctrl+b n</c>).</summary>
+    public int SwallowUpVk
+    {
+        get => _swallowUpVk;
+        set => _swallowUpVk = value;
+    }
+
     private int _swallowUpVk;                // win32-input-mode : touche de commande dont le relâchement, encore à venir, n'est pas relayé à la session
     private bool _passthrough;              // la séquence en cours a déjà été transmise en partie (coupée entre deux blocs)
 
@@ -283,7 +290,7 @@ public sealed class PrefixParser
         {
             switch (b)
             {
-                case (byte)'d' or (byte)'n' or (byte)'p' or (byte)'s' or (byte)'u' or (>= (byte)'0' and <= (byte)'9'):
+                case (byte)'d' or (byte)'n' or (byte)'p' or (byte)'s' or (byte)'u' or (byte)'m' or (>= (byte)'0' and <= (byte)'9'):
                     Flush();
                     events.Add(new PrefixEvent(PrefixEventKind.Command, [], (char)b));
                     _state = State.Normal;
@@ -310,7 +317,7 @@ public sealed class PrefixParser
 
     private static char? CommandOf(int code) => code switch
     {
-        'd' or 'n' or 'p' or 's' or 'u' or (>= '0' and <= '9') => (char)code,
+        'd' or 'n' or 'p' or 's' or 'u' or 'm' or (>= '0' and <= '9') => (char)code,
         _ => null
     };
 

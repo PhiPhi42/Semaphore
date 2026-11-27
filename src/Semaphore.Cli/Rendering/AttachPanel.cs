@@ -64,6 +64,12 @@ public sealed class AttachPanel : IAttachPanel
         set => _preferences.Update(p => p with { AttachPanel = value });
     }
 
+    public bool MouseCapture
+    {
+        get => _preferences.Load().AttachMouse;
+        set => _preferences.Update(p => p with { AttachMouse = value });
+    }
+
     public bool UsageMode
     {
         get => _preferences.Load().AttachPanelUsage;
@@ -309,7 +315,8 @@ public sealed class AttachPanel : IAttachPanel
         }
 
         // Rappel explicite : Ctrl+b est un préfixe, la commande vient ensuite. Versions plus courtes quand la largeur manque.
-        const string hint = "Ctrl+b puis : 0 tableau · n/p · d quitter · u usage · s masquer", hintMedium = "Ctrl+b puis : 0 tableau · n/p · d quitter", hintShort = "Ctrl+b+d quitter";
+        const string hint = "Ctrl+b puis : 0 tableau · n/p · d quitter · u usage · s masquer · m souris", hintMedium = "Ctrl+b puis : 0 tableau · n/p · d quitter",
+            hintShort = "Ctrl+b d : quitter";
         segments.Add(new Segment("hint", $"\u001b[{Grey}m{hint}{Reset}", Cells(hint), alternatives:
             [($"\u001b[{Grey}m{hintMedium}{Reset}", Cells(hintMedium)), ($"\u001b[{Grey}m{hintShort}{Reset}", Cells(hintShort))]));
 

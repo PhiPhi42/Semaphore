@@ -86,6 +86,9 @@ public sealed class AttachClient
     internal const string AfterReset = "\u001b[?1049h";
 
     private static readonly TimeSpan RedrawPause = TimeSpan.FromMilliseconds(40);
+    /// <summary>Durée pendant laquelle les événements souris encore en route sont jetés après un réglage de la souris (début d'attache, panneau masqué, capture désactivée).</summary>
+    private static readonly TimeSpan MouseSettle = TimeSpan.FromMilliseconds(150);
+
     private static readonly TimeSpan InputStopTimeout = TimeSpan.FromSeconds(2);
 
     private readonly IAttachTerminal _terminal;
@@ -96,6 +99,7 @@ public sealed class AttachClient
     private readonly TimeProvider? _time;
     private readonly TimeSpan _silenceBeforeRedraw;
     private readonly bool _leaveAlternateScreenOnQuit;
+    private int _releaseToSwallow; // win32-input-mode : relâchement de la touche de commande (Ctrl+b n) qui arrivera dans l'attache suivante
     private volatile AttachPanelInfo? _lastInfo; // dernières informations collectées : le panneau d'une nouvelle attache (n/p, 1-9) ne repart pas de rien
 
     // Dernière taille demandée par ce client pour chaque session (Attach, Resize) : la liste de l'hôte peut être périmée (autre terminal, demande en vol),
@@ -354,8 +358,9 @@ public sealed class AttachClient
     private void ForwardInput(IHostChannel channel, string target, string sizeKey, CancellationToken stop, Action<Step> decide, AttachPanelSurface surface,
         object resizeGate)
     {
-        var parser = new PrefixParser();
+        var parser = new PrefixParser { SwallowUpVk = Volatile.Read(ref _releaseToSwallow) };
         var router = new MouseInputRouter(); // événements souris SGR isolés de l'entrée tant que le panneau pilote la souris du terminal
+        router.DropMouseFor(MouseSettle); // la souris vient d'être coupée ou réglée (tableau de bord, session précédente) : les événements encore en route sont jetés
         var buffer = new byte[4096];
 
         // Événement souris : sur le panneau, un clic gauche sur un onglet change de session (ou revient au tableau de bord) et tout le reste est à sem ; ailleurs,
@@ -403,7 +408,19 @@ public sealed class AttachClient
                         }
                         if (item.Command is 's' or 'u')
                         {
+                            var captured = surface.MouseActive;
                             if (surface.Available) ToggleSurface(channel, target, sizeKey, surface, resizeGate, usage: item.Command == 'u');
+                            if (captured && !surface.MouseActive) router.DropMouseFor(MouseSettle); // panneau masqué : pas d'événement brut vers la session
+                            continue;
+                        }
+                        if (item.Command == 'm')
+                        {
+                            if (surface.Available)
+                            {
+                                var captured = surface.MouseActive;
+                                surface.ToggleMouse();
+                                if (captured && !surface.MouseActive) router.DropMouseFor(MouseSettle);
+                            }
                             continue;
                         }
                         if (Command(item.Command, target) is { } step)
@@ -423,6 +440,10 @@ public sealed class AttachClient
         {
             // Aucune exception ne doit tuer le fil en silence : l'attache serait figée, sans entrée. On la termine proprement.
             decide(new Step(new AttachResult(AttachExit.HostLost, target, $"Le relais du clavier a échoué ({ex.GetType().Name} : {ex.Message})."), null));
+        }
+        finally
+        {
+            Volatile.Write(ref _releaseToSwallow, parser.SwallowUpVk); // le relâchement de la commande qui change de session arrive dans l'attache suivante
         }
     }
 

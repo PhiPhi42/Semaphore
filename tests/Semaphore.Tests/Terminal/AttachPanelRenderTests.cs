@@ -74,7 +74,7 @@ public class AttachPanelRenderTests
     {
         var line = Plain(Render(Info(limits: Limits()), "sem:1", 200)[1]);
 
-        Assert.Equal(" opus-4-5 · ██░░░ 34 % 340k/1M · agents 1/3 · 5 h 34 % · 7 j 12 % · Ctrl+b puis : 0 tableau · n/p · d quitter · u usage · s masquer", line);
+        Assert.Equal(" opus-4-5 · ██░░░ 34 % 340k/1M · agents 1/3 · 5 h 34 % · 7 j 12 % · Ctrl+b puis : 0 tableau · n/p · d quitter · u usage · s masquer · m souris", line);
     }
 
     [Fact]
@@ -82,7 +82,7 @@ public class AttachPanelRenderTests
     {
         var line = Plain(Render(Info(), "sem:3", 200)[1]);
 
-        Assert.Equal(" ░░░░░ 5 % 50k/1M · Ctrl+b puis : 0 tableau · n/p · d quitter · u usage · s masquer", line);
+        Assert.Equal(" ░░░░░ 5 % 50k/1M · Ctrl+b puis : 0 tableau · n/p · d quitter · u usage · s masquer · m souris", line);
     }
 
     [Fact]
@@ -153,7 +153,7 @@ public class AttachPanelRenderTests
         Assert.DoesNotContain("opus", narrow, StringComparison.Ordinal);
         Assert.Contains("34 %", narrow, StringComparison.Ordinal);
         Assert.Contains("34 %", narrowest, StringComparison.Ordinal); // le contexte et le rappel restent en dernier
-        Assert.Contains("Ctrl+b+d quitter", narrowest, StringComparison.Ordinal);
+        Assert.Contains("Ctrl+b d : quitter", narrowest, StringComparison.Ordinal);
     }
 
     [Fact]

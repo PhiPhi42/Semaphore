@@ -94,6 +94,13 @@ public sealed class MouseInputRouter
 {
     private const int MaxSequence = 32;
     private readonly List<byte> _held = [];
+    private long _dropUntil;
+
+    /// <summary>
+    /// Jette les événements souris pendant <paramref name="window"/> tant que sem ne les capture pas (sans interception) : après avoir coupé la souris (masquage du panneau, capture désactivée, début d'une
+    /// attache), ceux qui étaient encore en route ne doivent pas arriver bruts à la session.
+    /// </summary>
+    public void DropMouseFor(TimeSpan window) => Volatile.Write(ref _dropUntil, Environment.TickCount64 + (long)window.TotalMilliseconds);
 
     /// <summary>Sépare l'entrée en octets ordinaires et événements souris, dans l'ordre.</summary>
     /// <param name="intercept">Le panneau pilote la souris : les événements sont isolés ; sinon tout passe tel quel (et ce qui était retenu est rendu).</param>
@@ -102,7 +109,8 @@ public sealed class MouseInputRouter
         List<byte> buffer = [.. _held, .. data];
         _held.Clear();
         List<InputChunk> chunks = [];
-        if (!intercept)
+        var dropping = !intercept && Environment.TickCount64 < Volatile.Read(ref _dropUntil); // quand sem capture la souris, les événements sont à lui : rien à jeter
+        if (!intercept && !dropping)
         {
             if (buffer.Count > 0) chunks.Add(new InputChunk([.. buffer], null));
             return chunks;
@@ -128,7 +136,7 @@ public sealed class MouseInputRouter
             {
                 case Parse.Complete:
                     FlushPlain();
-                    chunks.Add(new InputChunk(null, report));
+                    if (!dropping) chunks.Add(new InputChunk(null, report));
                     i += length;
                     break;
                 case Parse.Incomplete:

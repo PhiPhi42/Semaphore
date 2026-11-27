@@ -10,7 +10,7 @@ using Semaphore.Tests.Support;
 
 namespace Semaphore.Tests.Terminal;
 
-/// <summary>Lot 0.11.0 : onglet du tableau de bord et onglets cliquables, souris pilotée par sem, ?9001h jamais relayé, préfixe en win32-input-mode.</summary>
+/// <summary>Lot 0.11.0 : onglet du tableau de bord et onglets cliquables, souris pilotée par sem (et sa désactivation, Ctrl+b m), préfixe en win32-input-mode.</summary>
 public class Lot0110Tests
 {
     private const string Esc = "\u001b";
@@ -523,6 +523,7 @@ public class Lot0110Tests
         var (terminal, channels, run, _) = Attached(channelCount: 1);
         terminal.Type("\u0002s"); // masque le panneau
         TextCollector.Eventually(() => channels[0].Requests.Count >= 4, "pseudo-terminal agrandi");
+        Thread.Sleep(250); // les événements encore en route sont jetés pendant un court instant
 
         terminal.Type(Sgr(0, 5, 29)); // sur l'ancien emplacement des onglets : plus rien n'est à sem, l'entrée va telle quelle à la session
 
@@ -659,5 +660,176 @@ public class Lot0110Tests
         var input = Win32(68, 32, 100, true) + Win32(48, 11, 48, true);
 
         Assert.Equal((input, ""), Parse(parser, input));
+    }
+
+    // ---- revue : verrou, octets retenus, capture désactivable, restes en route ----
+
+    /// <summary>Terminal dont l'écriture peut être bloquée (écran qui ne suit plus) : prouve que l'entrée n'attend jamais la sortie.</summary>
+    private sealed class BlockingTerminal : IAttachTerminal
+    {
+        internal volatile bool BlockWrites;
+        internal readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly ManualResetEventSlim Release = new(false);
+
+        public IDisposable EnterRawMode() => throw new NotSupportedException();
+        public int Read(byte[] buffer, CancellationToken cancellation) => throw new NotSupportedException();
+        public (int Cols, int Rows) Size => (100, 30);
+        public IDisposable WatchResize(Action changed) => throw new NotSupportedException();
+        public bool AlternateScreen { get; set; }
+
+        public void Write(ReadOnlySpan<byte> data)
+        {
+            if (!BlockWrites) return;
+            Entered.TrySetResult();
+            Release.Wait(TimeSpan.FromSeconds(30));
+        }
+    }
+
+    [Fact]
+    public async Task La_lecture_de_la_souris_ne_prend_jamais_le_verrou_d_une_sortie_bloquee()
+    {
+        var terminal = new BlockingTerminal();
+        var panel = new AttachPanelTests.FakePanel
+        {
+            Constant = true,
+            Zones = [new PanelZone(0, 0, 13, PanelZoneKind.Dashboard)]
+        };
+        var surface = new AttachPanelSurface(terminal, panel);
+        surface.Configure("sem:1", 100, 30, new AttachPanelInfo(Sessions, [], null));
+        surface.Paint();
+        surface.Output(Encoding.UTF8.GetBytes($"{Esc}[?1000h")); // suivi par le filtre
+        terminal.BlockWrites = true;
+        var writing = Task.Run(() => surface.Output("la sortie reste bloquée dans l'écriture"u8));
+        await terminal.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var probe = Task.Run(() => (surface.MouseActive, surface.HitTest(5, 29), surface.EncodeForSession(new MouseReport(0, 5, 3, false)), surface.SessionMouseModes));
+        var finished = await Task.WhenAny(probe, Task.Delay(TimeSpan.FromSeconds(5)));
+        terminal.Release.Set();
+        await writing;
+
+        Assert.Same(probe, finished); // l'entrée (Ctrl+b d compris) n'attend pas l'écriture de la sortie
+        var (active, hit, encoded, modes) = await probe;
+        Assert.True(active);
+        Assert.Equal((true, new PanelZone(0, 0, 13, PanelZoneKind.Dashboard)), hit);
+        Assert.NotNull(encoded);
+        Assert.True(modes.Press);
+    }
+
+    [Fact]
+    public void A_l_affichage_du_panneau_les_octets_retenus_par_le_filtre_sont_ecrits_pas_jetes()
+    {
+        var terminal = new FakeTerminal();
+        var panel = new AttachPanelTests.FakePanel { Constant = true };
+        var surface = new AttachPanelSurface(terminal, panel);
+        surface.Configure("sem:1", 100, 10, null); // trop bas : pas de panneau
+        surface.Output(Encoding.UTF8.GetBytes($"abc{Esc}[")); // « ESC [ » est retenu le temps de savoir ce qui suit
+        Assert.Equal("abc", terminal.Output);
+
+        surface.Resize(100, 30); // le panneau apparaît au milieu de la séquence
+
+        Assert.Contains($"{Esc}[", terminal.Output, StringComparison.Ordinal);
+        Assert.StartsWith($"abc{Esc}[", terminal.Output, StringComparison.Ordinal); // écrits avant tout le reste, dans l'ordre
+    }
+
+    [Fact]
+    public void Un_filtre_sans_interception_ni_lignes_reservees_ne_retient_aucun_octet_de_mode_ou_de_marge()
+    {
+        var filter = new PanelOutputFilter { ContentRows = 0, InterceptMouse = false };
+
+        Assert.Equal($"{Esc}[?1000", Run(filter, $"{Esc}[?1000"));
+        Assert.Equal("h", Run(filter, "h"));
+        Assert.True(filter.Mouse.Press); // suivi au passage
+        Assert.Equal($"{Esc}[1;3", Run(filter, $"{Esc}[1;3"));
+        Assert.Equal("h", Run(filter, "h"));
+    }
+
+    [Fact]
+    public void Ctrl_b_m_desactive_la_capture_de_la_souris_et_rend_les_modes_a_la_session_puis_la_reactive()
+    {
+        var rig = new SurfaceRig();
+        rig.Write($"{Esc}[?1002h{Esc}[?1005h");
+        var mark = rig.Mark;
+
+        rig.Surface.ToggleMouse();
+
+        var written = rig.Since(mark);
+        Assert.False(rig.Panel.MouseCapture); // mémorisé
+        Assert.False(rig.Surface.MouseActive);
+        Assert.Equal((false, (PanelZone?)null), rig.Surface.HitTest(5, 29)); // onglets non cliquables
+        Assert.Contains($"{Esc}[?1002h", written, StringComparison.Ordinal); // la session retrouve exactement ses modes
+        Assert.Contains($"{Esc}[?1000l", written, StringComparison.Ordinal); // celui de sem est coupé
+        mark = rig.Mark;
+        rig.Write($"{Esc}[?1000h"); // relais direct
+        Assert.Equal($"{Esc}[?1000h", rig.Since(mark));
+
+        mark = rig.Mark;
+        rig.Surface.ToggleMouse();
+        Assert.True(rig.Panel.MouseCapture);
+        Assert.True(rig.Surface.MouseActive);
+        Assert.Contains($"{Esc}[?1006h", rig.Since(mark), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Une_capture_desactivee_au_depart_ne_demande_aucune_souris_au_terminal()
+    {
+        var terminal = new FakeTerminal();
+        var panel = new AttachPanelTests.FakePanel { Constant = true, MouseCapture = false };
+        var surface = new AttachPanelSurface(terminal, panel);
+        surface.Configure("sem:1", 100, 30, new AttachPanelInfo(Sessions, [], null));
+        surface.Paint();
+
+        Assert.DoesNotContain("?1000h", terminal.Output, StringComparison.Ordinal);
+        Assert.False(surface.MouseActive);
+        surface.Output(Encoding.UTF8.GetBytes($"{Esc}[?1000h"));
+        Assert.EndsWith($"{Esc}[?1000h", terminal.Output, StringComparison.Ordinal); // la session garde sa souris
+    }
+
+    [Fact]
+    public void Apres_Ctrl_b_m_les_clics_vont_a_la_session_et_les_onglets_ne_sont_plus_cliquables()
+    {
+        var (terminal, channels, run, panel) = Attached(channelCount: 1);
+
+        terminal.Type("\u0002m");
+        TextCollector.Eventually(() => !panel.MouseCapture, "capture désactivée");
+        Thread.Sleep(250); // les événements encore en route sont jetés pendant un court instant
+        terminal.Type(Sgr(0, 5, 29)); // sur l'onglet du tableau de bord : plus rien n'est à sem
+
+        TextCollector.Eventually(() => channels[0].Inputs.Length > 0, "transmis tel quel à la session");
+        Assert.Equal(Sgr(0, 5, 29), Encoding.ASCII.GetString(channels[0].Inputs));
+        terminal.Type("\u0002d");
+        Assert.Equal(AttachExit.Detached, run.Result.Exit);
+    }
+
+    [Fact]
+    public void Les_evenements_souris_en_route_juste_apres_un_reglage_sont_jetes_pas_transmis_bruts()
+    {
+        var router = new MouseInputRouter();
+        router.DropMouseFor(TimeSpan.FromSeconds(30));
+
+        var chunks = router.Process(Encoding.UTF8.GetBytes($"a{Esc}[<0;5;3Mb"), intercept: false);
+
+        Assert.Equal(["data:a", "data:b"], Describe(chunks));
+        var after = new MouseInputRouter();
+        Assert.Equal([$"data:{Esc}[<0;5;3M"], Describe(after.Process(Encoding.UTF8.GetBytes($"{Esc}[<0;5;3M"), intercept: false)));
+    }
+
+    [Fact]
+    public void Le_relachement_de_la_commande_win32_qui_change_de_session_n_est_pas_relaye_a_la_nouvelle_session()
+    {
+        var terminal = new FakeTerminal { CurrentSize = (100, 30) };
+        FakeChannel first = new(), second = new();
+        var queue = new Queue<FakeChannel>([first, second]);
+        var client = new AttachClient(terminal, () => queue.Dequeue(), () => Sessions, null, Timeout.InfiniteTimeSpan, silenceBeforeRedraw: Timeout.InfiniteTimeSpan);
+        var run = new RunningAttach(client, "sem:1");
+        TextCollector.Eventually(() => first.Requests.Count >= 3, "attache");
+
+        terminal.Type(CtrlBDown + CtrlBUp + Win32(78, 49, 110, true)); // Ctrl+b n : appui de « n »
+        TextCollector.Eventually(() => second.Requests.Count >= 1, "attache à la session suivante");
+        terminal.Type(Win32(78, 49, 110, false)); // son relâchement arrive après le changement de session
+        terminal.Type("ok");
+        TextCollector.Eventually(() => Encoding.UTF8.GetString(second.Inputs) == "ok", "seule la saisie suivante est transmise");
+        terminal.Type("\u0002d");
+
+        Assert.Equal(AttachExit.Detached, run.Result.Exit);
     }
 }

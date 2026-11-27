@@ -58,6 +58,9 @@ public interface IAttachPanel
     /// <summary>Préférence « mode usage » (mémorisée) ; <c>Ctrl+b u</c> la bascule.</summary>
     bool UsageMode { get; set; }
 
+    /// <summary>Préférence « le panneau capture la souris » (mémorisée) ; <c>Ctrl+b m</c> la bascule. Désactivée : onglets non cliquables, souris de la session relayée directement.</summary>
+    bool MouseCapture { get; set; }
+
     /// <summary>
     /// Rassemble les informations à afficher pour la session <paramref name="target"/> et ses voisines (celles des onglets) : rien d'autre n'est montré, rien d'autre
     /// ne doit être lu. Peut être lent (<c>claude agents</c>, transcriptions) : appelé sur un fil de fond, jamais sur le fil de sortie, et jamais deux fois en même temps.
