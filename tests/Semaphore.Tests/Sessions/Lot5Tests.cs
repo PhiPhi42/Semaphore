@@ -387,7 +387,7 @@ public class DashboardRenderTests
     }
 
     [Fact]
-    public void Le_mode_aere_a_des_sections_et_une_ligne_vide_entre_les_sessions()
+    public void Le_mode_aere_a_des_sections_et_une_seule_ligne_par_session_sans_interligne()
     {
         var lines = Render(new DashboardRenderer(), View(4, finished: 1), 140, 40);
         var text = string.Join('\n', lines);
@@ -397,8 +397,39 @@ public class DashboardRenderTests
         Assert.Contains("Sémaphore ", text);
         Assert.True(text.Contains("Ctrl+b 0 revenir ici"), text);
         var first = Array.FindIndex(lines, l => l.Contains("Sess 1"));
-        Assert.True(string.IsNullOrWhiteSpace(lines[first + 1]));
-        Assert.Contains("Sess 2", lines[first + 2]);
+        Assert.Contains("Sess 2", lines[first + 1]); // pas de ligne vide entre deux sessions
+        Assert.Contains("Sess 3", lines[first + 2]);
+    }
+
+    [Fact]
+    public void Le_mode_aere_compte_une_ligne_par_session_et_la_carte_des_clics_suit()
+    {
+        var renderer = new DashboardRenderer();
+        var view = View(5, density: DensityMode.Roomy);
+        var lines = Render(renderer, view, 140, 40);
+
+        // une ligne par session : les lignes mémorisées pour les clics se suivent, et chacune montre bien sa session
+        Assert.Equal(5, renderer.HitMap.Count);
+        Assert.Equal(Enumerable.Range(renderer.HitMap[0].Line, 5), renderer.HitMap.Select(h => h.Line));
+        foreach (var (line, id) in renderer.HitMap) Assert.Contains(view.All.Single(x => x.Id == id).Name, lines[line - 1]);
+        var six = View(6, density: DensityMode.Roomy).All;
+        Assert.Equal(1, DashboardRenderer.RoomyLines(six, false, 0, 3) - DashboardRenderer.RoomyLines(six.Take(5).ToList(), false, 0, 3)); // une ligne de plus par session
+
+        // la hauteur calculée est celle du rendu : le même nombre de sessions tient dans moins de lignes qu'avec un interligne
+        var count = DashboardRenderer.RoomyLines(view.All, false, 0, 0);
+        Assert.Equal(view.All.Count + 5 + 3 + 2, count); // section (n + 5) + titre, usage, ligne vide + ligne vide, trait
+    }
+
+    [Fact]
+    public void Le_mode_aere_affiche_plus_de_sessions_par_page_maintenant_qu_il_n_y_a_plus_d_interligne()
+    {
+        var renderer = new DashboardRenderer();
+        var view = View(30, density: DensityMode.Roomy);
+
+        var lines = Render(renderer, view, 100, 30);
+
+        Assert.True(lines.Length <= 29, $"{lines.Length} lignes");
+        Assert.True(renderer.HitMap.Count >= 7, $"{renderer.HitMap.Count} sessions visibles"); // avec un interligne, 4 seulement (panneau d'usage sous le tableau à cette largeur)
     }
 
     [Fact]

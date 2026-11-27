@@ -71,7 +71,10 @@ public sealed class AttachClient
     /// les drapeaux ; modifyOtherKeys à 0), win32-input-mode coupé (<see cref="Win32InputOff"/>), curseur visible, puis titre « sem ». Pas de 1049 ici : quitter l'écran alternatif
     /// est l'affaire de <see cref="Run"/>, à la sortie définitive seulement (voir <see cref="AfterReset"/>).</summary>
     internal const string ResetModes =
-        "\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?2004l\u001b[?1004l" + Win32InputOff + "\u001b[<9u\u001b[=0u\u001b[>4;0m\u001b[?25h\u001b]0;sem\u0007";
+        MouseOff + "\u001b[?2004l\u001b[?1004l" + Win32InputOff + "\u001b[<9u\u001b[=0u\u001b[>4;0m\u001b[?25h\u001b]0;sem\u0007";
+
+    /// <summary>Tous les modes souris coupés (X10, appuis, glissés, mouvements ; encodages UTF-8, SGR, urxvt) : sem en demande avec le panneau, la session aussi.</summary>
+    public const string MouseOff = "\u001b[?9l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1005l\u001b[?1006l\u001b[?1015l";
 
     /// <summary>
     /// Fin du mode d'entrée « win32-input-mode » de Windows Terminal (<c>?9001</c>) : le conhost d'une session hébergée l'active (<c>ESC[?9001h</c>, relayé tel quel
@@ -352,7 +355,27 @@ public sealed class AttachClient
         object resizeGate)
     {
         var parser = new PrefixParser();
+        var router = new MouseInputRouter(); // événements souris SGR isolés de l'entrée tant que le panneau pilote la souris du terminal
         var buffer = new byte[4096];
+
+        // Événement souris : sur le panneau, un clic gauche sur un onglet change de session (ou revient au tableau de bord) et tout le reste est à sem ; ailleurs,
+        // l'événement va à la session si elle a demandé la souris, dans l'encodage demandé, sinon il est ignoré (molette comprise).
+        bool HandleMouse(MouseReport report)
+        {
+            var (inPanel, zone) = surface.HitTest(report.X, report.Y);
+            if (inPanel)
+            {
+                if (report.IsLeftPress && zone is not null && ClickStep(zone, target) is { } click)
+                {
+                    decide(click);
+                    return true;
+                }
+                return false;
+            }
+            if (surface.EncodeForSession(report) is { } bytes) channel.SendInput(bytes);
+            return false;
+        }
+
         try
         {
             while (!stop.IsCancellationRequested)
@@ -363,23 +386,31 @@ public sealed class AttachClient
                     decide(new Step(new AttachResult(AttachExit.Detached, target), null)); // entrée fermée : on ne peut plus rien relayer
                     return;
                 }
-                if (read == 0) continue;
-                foreach (var item in parser.Feed(buffer.AsSpan(0, read)))
+                // Rien de nouveau : ce qui était retenu (début de séquence souris qui n'a pas eu de suite) est rendu.
+                foreach (var chunk in read == 0 ? router.Flush() : router.Process(buffer.AsSpan(0, read), surface.MouseActive))
                 {
-                    if (item.Kind == PrefixEventKind.Forward)
+                    if (chunk.Mouse is { } report)
                     {
-                        channel.SendInput(item.Data);
+                        if (HandleMouse(report)) return;
                         continue;
                     }
-                    if (item.Command is 's' or 'u')
+                    foreach (var item in parser.Feed(chunk.Data!))
                     {
-                        if (surface.Available) ToggleSurface(channel, target, sizeKey, surface, resizeGate, usage: item.Command == 'u');
-                        continue;
-                    }
-                    if (Command(item.Command, target) is { } step)
-                    {
-                        decide(step);
-                        return;
+                        if (item.Kind == PrefixEventKind.Forward)
+                        {
+                            channel.SendInput(item.Data);
+                            continue;
+                        }
+                        if (item.Command is 's' or 'u')
+                        {
+                            if (surface.Available) ToggleSurface(channel, target, sizeKey, surface, resizeGate, usage: item.Command == 'u');
+                            continue;
+                        }
+                        if (Command(item.Command, target) is { } step)
+                        {
+                            decide(step);
+                            return;
+                        }
                     }
                 }
             }
@@ -393,6 +424,16 @@ public sealed class AttachClient
             // Aucune exception ne doit tuer le fil en silence : l'attache serait figée, sans entrée. On la termine proprement.
             decide(new Step(new AttachResult(AttachExit.HostLost, target, $"Le relais du clavier a échoué ({ex.GetType().Name} : {ex.Message})."), null));
         }
+    }
+
+    // Clic sur un onglet : comme Ctrl+b 0 (tableau de bord) ou Ctrl+b N (session) ; sur la session courante, rien.
+    private Step? ClickStep(PanelZone zone, string target)
+    {
+        if (zone.Kind == PanelZoneKind.Dashboard) return new Step(new AttachResult(AttachExit.Dashboard, target), null);
+        if (zone.Target is null || TabsOf(target) is not { } found) return null;
+        var (tabs, current) = found;
+        if (zone.Target == current.Target || !tabs.Any(t => t.Target == zone.Target)) return null;
+        return new Step(null, zone.Target);
     }
 
     // Ctrl+b s : le panneau apparaît ou disparaît ; Ctrl+b u : il passe du mode normal au mode usage (ou inversement). Le pseudo-terminal de la session

@@ -78,14 +78,17 @@ public class AttachPanelTests
             return new AttachPanelInfo(sessions, [], null, CollectedUsage);
         }
 
-        public IReadOnlyList<string> Render(AttachPanelInfo info, string target, int columns, bool usage = false, bool usageRefused = false)
+        /// <summary>Zones cliquables que le panneau simulé déclare (ligne 0 = première ligne du panneau).</summary>
+        internal IReadOnlyList<PanelZone> Zones { get; set; } = [];
+
+        public AttachPanelFrame RenderFrame(AttachPanelInfo info, string target, int columns, bool usage = false, bool usageRefused = false)
         {
             lock (_rendered) _rendered.Add((target, info.Usage is not null));
             List<string> lines = [];
             if (usage) lines.AddRange(Enumerable.Range(1, AttachPanelLayout.UsageRows - AttachPanelLayout.NormalRows).Select(i => $"USAGE{i}[{columns}]"));
             lines.Add(Constant ? $"ONGLETS[{target}|{columns}]" : $"ONGLETS[{target}|{columns}|{info.Sessions.Count}|{Collected}]");
             lines.Add($"DETAIL[{target}]" + (usageRefused ? "REFUSED" : ""));
-            return lines;
+            return new AttachPanelFrame(lines, Zones);
         }
     }
 

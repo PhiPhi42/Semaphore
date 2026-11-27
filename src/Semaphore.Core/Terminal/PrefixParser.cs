@@ -47,6 +47,7 @@ public sealed class PrefixParser
     private string _params = "";
     private int _skip;
     private readonly List<byte> _seq = []; // séquence d'échappement en cours, retenue jusqu'à sa fin
+    private int _swallowUpVk;                // win32-input-mode : touche de commande dont le relâchement, encore à venir, n'est pas relayé à la session
     private bool _passthrough;              // la séquence en cours a déjà été transmise en partie (coupée entre deux blocs)
 
     /// <summary>Analyse un bloc d'entrée ; les événements sont dans l'ordre, les octets transmis regroupés.</summary>
@@ -223,7 +224,20 @@ public sealed class PrefixParser
                 return;
             }
             _seq.Add(final);
-            if (TryDecodeKey(_params, (char)final, out var key) && key.IsCtrlB)
+            var decoded = TryDecodeKey(_params, (char)final, out var key);
+            if (decoded && key.Win32)
+            {
+                if (key.EventType == 3 && _swallowUpVk != 0 && key.Vk == _swallowUpVk)
+                {
+                    // Relâchement de la touche de commande qui vient d'être utilisée : avalé avec elle (sinon la session reçoit un « d » relâché sans appui).
+                    _swallowUpVk = 0;
+                    _seq.Clear();
+                    _state = State.Normal;
+                    return;
+                }
+                if (key.EventType == 1) _swallowUpVk = 0;
+            }
+            if (decoded && key.IsCtrlB)
             {
                 _seq.Clear();
                 // Le relâchement de la touche préfixe est avalé avec elle ; un appui (ou une répétition) ouvre le préfixe.
@@ -241,6 +255,11 @@ public sealed class PrefixParser
             _seq.Clear();
             _state = State.Normal;
             if (!TryDecodeKey(_params, (char)final, out var key)) return; // autre séquence : ignorée en entier
+            if (key.IsModifierOnly)
+            {
+                _state = State.Pending; // Maj, Ctrl ou Alt seuls (win32-input-mode : appui ou relâchement) entre le préfixe et la commande : sans effet
+                return;
+            }
             if (key.EventType == 3)
             {
                 _state = State.Pending; // relâchement (de la touche préfixe, typiquement) : on attend toujours la commande
@@ -254,6 +273,7 @@ public sealed class PrefixParser
             }
             if (key.Modifiers == 0 && CommandOf(key.Code) is { } command)
             {
+                _swallowUpVk = key.Win32 ? key.Vk : 0;
                 Flush();
                 events.Add(new PrefixEvent(PrefixEventKind.Command, [], command));
             }
@@ -294,10 +314,43 @@ public sealed class PrefixParser
         _ => null
     };
 
-    private readonly record struct Key(int Code, int Modifiers, int EventType)
+    private readonly record struct Key(int Code, int Modifiers, int EventType, int Vk = 0, bool Win32 = false)
     {
         /// <summary>Ctrl seul (les verrous majuscules et numérique ne comptent pas).</summary>
         internal bool IsCtrlB => Code == 'b' && Modifiers == 4;
+
+        /// <summary>win32-input-mode : Maj (16), Ctrl (17) ou Alt (18) seuls.</summary>
+        internal bool IsModifierOnly => Win32 && Code == 0 && Vk is 16 or 17 or 18;
+    }
+
+    /// <summary>
+    /// Touche encodée en win32-input-mode de Windows Terminal (<c>CSI Vk;Sc;Uc;Kd;Cs;Rc _</c> : code de touche virtuelle, code de balayage, caractère Unicode, appui (1) ou
+    /// relâchement (0), état des modificateurs, répétitions). Ctrl+b : <c>Uc</c> vaut 2 (ou <c>Vk</c> 66 avec Ctrl dans <c>Cs</c>). Les modificateurs sont ramenés au même
+    /// masque que CSI u (Maj 1, Alt 2, Ctrl 4) ; un relâchement est le type d'événement 3.
+    /// </summary>
+    private static bool TryDecodeWin32(string[] fields, out Key key)
+    {
+        key = default;
+        if (fields.Length > 6) return false;
+        int Field(int index) => index < fields.Length && fields[index].Length > 0 && int.TryParse(fields[index], out var value) ? value : 0;
+        if (fields.Any(f => f.Length > 0 && !int.TryParse(f, out _))) return false;
+        int vk = Field(0), unicode = Field(2), down = Field(3), state = Field(4);
+        var ctrl = (state & 0xC) != 0;   // LEFT_CTRL (8) ou RIGHT_CTRL (4)
+        var alt = (state & 0x3) != 0;    // LEFT_ALT (2) ou RIGHT_ALT (1)
+        var shift = (state & 0x10) != 0;
+        var modifiers = (shift ? 1 : 0) | (alt ? 2 : 0) | (ctrl ? 4 : 0);
+        var code = unicode;
+        if (unicode is >= 1 and <= 26 && vk is >= 65 and <= 90) // caractère de contrôle d'une lettre : Ctrl+lettre
+        {
+            code = 'a' + unicode - 1;
+            modifiers |= 4;
+        }
+        else if (unicode == 0 && ctrl && vk is >= 65 and <= 90)
+        {
+            code = vk + 32;
+        }
+        key = new Key(code, modifiers, down != 0 ? 1 : 3, vk, Win32: true);
+        return true;
     }
 
     /// <summary>
@@ -308,6 +361,7 @@ public sealed class PrefixParser
     {
         key = default;
         var fields = parameters.Split(';');
+        if (final == '_') return TryDecodeWin32(fields, out key);
         int code, modField = 1, eventType = 1;
         if (final == 'u')
         {

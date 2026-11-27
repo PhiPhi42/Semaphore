@@ -3,6 +3,19 @@
 Toutes les évolutions notables de Sémaphore sont consignées ici.
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement [SemVer](https://semver.org/lang/fr/).
 
+## [0.11.0] - 2026-11-28
+
+### Ajouté
+- **Panneau d'attache : onglet « tableau de bord » et onglets cliquables** (backend natif). Ligne 1 : ` 0 ⌂ tableau ` en tête, toujours visible même quand les onglets sont tronqués (cohérent avec `Ctrl+b 0`). Un clic gauche sur un onglet de session y bascule (comme `Ctrl+b N`), un clic sur l'onglet du tableau de bord y revient (comme `Ctrl+b 0`), un clic sur la session courante ne fait rien. Les zones cliquables (colonnes en cellules) sont produites par le rendu du panneau (`AttachPanelFrame`, `PanelZone`).
+- **sem pilote la souris du terminal tant que le panneau est affiché** : suivi SGR (`?1000h` `?1006h`) demandé au terminal, événements isolés de l'entrée (`MouseInputRouter`, séquences coupées entre deux lectures reconstituées). Sur le panneau, les événements sont à sem (relâchement, molette et autres boutons sans effet) ; ailleurs ils vont à la session seulement si elle a elle-même demandé un mode souris (`?9`, `?1000`, `?1002`, `?1003`), dans l'encodage demandé (SGR `?1006`, sinon X10 ou UTF-8 `?1005` si les coordonnées le permettent ; urxvt `?1015` ignoré), mouvements seulement s'ils sont demandés, sinon ils sont ignorés (molette comprise). Le filtre de sortie intercepte les demandes de mode souris de la session (au lieu de les relayer) et en suit l'état ; si elle demande les glissés ou les mouvements, sem les demande au terminal pour elle. Panneau masqué (`Ctrl+b s`) ou terminal trop petit : relais direct des modes souris de la session, comme avant ; masquer le panneau rend au terminal exactement les modes que la session avait demandés. Tous les modes souris sont coupés à la fin de chaque attache (`n`/`p`/`1`-`9`/clic, sortie, `Ctrl+b d`) et sur les sorties anormales (SIGTERM, exception non gérée).
+- **Maj + glisser** sélectionne du texte pendant qu'une session est ouverte (Windows Terminal, iTerm2), puisque la souris est à sem.
+- `PrefixParser` reconnaît aussi le préfixe et les commandes en win32-input-mode de Windows Terminal (`CSI Vk;Sc;Uc;Kd;Cs;Rc _` : appui de `Ctrl+b`, touches modificatrices seules et relâchements intercalés ignorés, `Ctrl+b Ctrl+b` renvoie la séquence d'origine, relâchement de la touche de commande avalé) ; le reste est relayé tel quel.
+
+### Modifié
+- **Ligne 2 du panneau sans le nom de la session** (déjà mis en évidence dans les onglets) : action attendue, modèle, contexte, agents, forfait, rappel. Le rappel est explicite : « Ctrl+b puis : 0 tableau · n/p · d quitter · u usage · s masquer » (le préfixe se tape d'abord), puis version moyenne, puis « Ctrl+b+d quitter » quand la largeur manque.
+- **Tableau de bord en densité aérée : une ligne par session**, sans interligne ; le reste de la mise en page aérée (sections, bordures, surlignage) est inchangé. La carte des clics et le calcul de hauteur (`RoomyLines`, choix automatique de la densité) suivent : plus de sessions tiennent par page.
+- `IAttachPanel.Render` devient `RenderFrame` (lignes + zones cliquables) ; le filtre de sortie est toujours actif pendant une attache (sans panneau, rien n'est réécrit hormis le suivi des modes souris).
+
 ## [0.10.2] - 2026-11-27
 
 ### Corrigé

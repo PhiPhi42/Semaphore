@@ -276,7 +276,7 @@ public sealed class DashboardCommand : Command<DashboardSettings>
 
     /// <summary>Remise en état du terminal : souris coupée, retour à la ligne automatique, curseur, win32-input-mode coupé et, avec le backend natif, écran du shell.</summary>
     public static string RestoreSequence(bool alternateScreen) =>
-        MouseDecoder.Disable + "\u001b[?7h\u001b[?25h\u001b[?9001l" + (alternateScreen ? "\u001b[?1049l" : "");
+        MouseDecoder.Disable + AttachClient.MouseOff + "\u001b[?7h\u001b[?25h\u001b[?9001l" + (alternateScreen ? "\u001b[?1049l" : "");
 
     // Sortie anormale : le mode d'entrée de la console (s'il a été changé) est aussi restitué.
     private void RestoreInput(bool alternateScreen)

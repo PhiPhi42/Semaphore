@@ -48,7 +48,7 @@ public class AttachPanelRenderTests
         var lines = Render(Info(), "sem:1", 120);
 
         Assert.Equal(2, lines.Count);
-        Assert.Equal(" 1 cymanage ●  2 quorum ?  3 semaphore ● ", Plain(lines[0]));
+        Assert.Equal(" 0 ⌂ tableau  1 cymanage ●  2 quorum ?  3 semaphore ● ", Plain(lines[0])); // onglet du tableau de bord en tête
     }
 
     [Fact]
@@ -65,8 +65,8 @@ public class AttachPanelRenderTests
     {
         HostedSession[] sessions = [Hosted(1, "a"), Hosted(2, "b", exited: true), Hosted(3, "c")];
 
-        Assert.Equal(" 1 a ○  2 c ○ ", Plain(Render(Info([], null, sessions), "sem:1", 100)[0]));
-        Assert.Equal(" 1 a ○  2 b ✓  3 c ○ ", Plain(Render(Info([], null, sessions), "sem:2", 100)[0]));
+        Assert.Equal(" 0 ⌂ tableau  1 a ○  2 c ○ ", Plain(Render(Info([], null, sessions), "sem:1", 100)[0]));
+        Assert.Equal(" 0 ⌂ tableau  1 a ○  2 b ✓  3 c ○ ", Plain(Render(Info([], null, sessions), "sem:2", 100)[0]));
     }
 
     [Fact]
@@ -74,7 +74,7 @@ public class AttachPanelRenderTests
     {
         var line = Plain(Render(Info(limits: Limits()), "sem:1", 200)[1]);
 
-        Assert.Equal(" cymanage · opus-4-5 · ██░░░ 34 % 340k/1M · agents 1/3 · 5 h 34 % · 7 j 12 % · Ctrl+b 0 tableau · n/p · d quitter", line);
+        Assert.Equal(" opus-4-5 · ██░░░ 34 % 340k/1M · agents 1/3 · 5 h 34 % · 7 j 12 % · Ctrl+b puis : 0 tableau · n/p · d quitter · u usage · s masquer", line);
     }
 
     [Fact]
@@ -82,7 +82,7 @@ public class AttachPanelRenderTests
     {
         var line = Plain(Render(Info(), "sem:3", 200)[1]);
 
-        Assert.Equal(" semaphore · ░░░░░ 5 % 50k/1M · Ctrl+b 0 tableau · n/p · d quitter", line);
+        Assert.Equal(" ░░░░░ 5 % 50k/1M · Ctrl+b puis : 0 tableau · n/p · d quitter · u usage · s masquer", line);
     }
 
     [Fact]
@@ -101,7 +101,7 @@ public class AttachPanelRenderTests
     {
         var line = Plain(Render(Info(), "sem:2", 200)[1]);
 
-        Assert.StartsWith(" quorum · ░░░░░ - · Ctrl+b", line, StringComparison.Ordinal);
+        Assert.StartsWith(" ░░░░░ - · Ctrl+b", line, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -111,7 +111,7 @@ public class AttachPanelRenderTests
 
         var line = Plain(Render(Info(views), "sem:1", 200)[1]);
 
-        Assert.StartsWith(" ◆ Autoriser Bash : rm -rf build · cymanage · ", line, StringComparison.Ordinal);
+        Assert.StartsWith(" ◆ Autoriser Bash : rm -rf build · ██░░░ ", line, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -139,7 +139,7 @@ public class AttachPanelRenderTests
     {
         var info = Info(limits: Limits());
 
-        var wide = Plain(Render(info, "sem:1", 130)[1]);
+        var wide = Plain(Render(info, "sem:1", 150)[1]);
         var tighter = Plain(Render(info, "sem:1", 85)[1]);
         var narrow = Plain(Render(info, "sem:1", 48)[1]);
         var narrowest = Plain(Render(info, "sem:1", 40)[1]);
@@ -147,12 +147,13 @@ public class AttachPanelRenderTests
         Assert.Contains("7 j 12 %", wide, StringComparison.Ordinal);
         Assert.DoesNotContain("7 j", tighter, StringComparison.Ordinal);
         Assert.Contains("34 % 340k/1M", tighter, StringComparison.Ordinal);
-        Assert.Contains("n/p · d quitter", tighter, StringComparison.Ordinal);
+        Assert.Contains("Ctrl+b puis : 0 tableau · n/p · d quitter", tighter, StringComparison.Ordinal);
+        Assert.DoesNotContain("s masquer", tighter, StringComparison.Ordinal); // version moyenne du rappel
         Assert.DoesNotContain("agents", narrow, StringComparison.Ordinal);
         Assert.DoesNotContain("opus", narrow, StringComparison.Ordinal);
         Assert.Contains("34 %", narrow, StringComparison.Ordinal);
         Assert.Contains("34 %", narrowest, StringComparison.Ordinal); // le contexte et le rappel restent en dernier
-        Assert.Contains("^b 0", narrowest, StringComparison.Ordinal);
+        Assert.Contains("Ctrl+b+d quitter", narrowest, StringComparison.Ordinal);
     }
 
     [Fact]

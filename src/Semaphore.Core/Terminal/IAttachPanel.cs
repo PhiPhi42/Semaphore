@@ -11,6 +11,25 @@ namespace Semaphore.Core.Terminal;
 public sealed record AttachPanelInfo(IReadOnlyList<HostedSession> Sessions, IReadOnlyList<SessionView> Views, RateLimitSnapshot? Limits,
     UsageReport? Usage = null);
 
+/// <summary>Ce qu'un clic gauche sur une zone du panneau déclenche.</summary>
+public enum PanelZoneKind
+{
+    /// <summary>Onglet « tableau de bord » (comme <c>Ctrl+b 0</c>).</summary>
+    Dashboard,
+
+    /// <summary>Onglet d'une session (comme <c>Ctrl+b N</c>) ; sur la session courante, rien.</summary>
+    Session
+}
+
+/// <summary>
+/// Zone cliquable du panneau : <paramref name="Row"/> est la ligne dans <see cref="AttachPanelFrame.Lines"/> (à partir de 0), <paramref name="Start"/> (inclus) et
+/// <paramref name="End"/> (exclu) des colonnes d'écran en cellules (à partir de 0), <paramref name="Target"/> la <see cref="HostedSession.Target"/> de la session.
+/// </summary>
+public sealed record PanelZone(int Row, int Start, int End, PanelZoneKind Kind, string? Target = null);
+
+/// <summary>Le panneau rendu : ses lignes (de haut en bas) et la carte de ses zones cliquables.</summary>
+public sealed record AttachPanelFrame(IReadOnlyList<string> Lines, IReadOnlyList<PanelZone> Zones);
+
 /// <summary>Hauteurs du panneau d'attache (lignes du terminal prises à la session).</summary>
 public static class AttachPanelLayout
 {
@@ -49,11 +68,11 @@ public interface IAttachPanel
 
     /// <summary>
     /// Les lignes du panneau, de haut en bas, avec leurs séquences SGR (couleurs), sans retour à la ligne ni positionnement du curseur :
-    /// <see cref="AttachPanelLayout.NormalRows"/> lignes, ou <see cref="AttachPanelLayout.UsageRows"/> en mode <paramref name="usage"/>.
-    /// Rapide ; chaque ligne occupe au plus <paramref name="columns"/> − 1 colonnes.
+    /// <see cref="AttachPanelLayout.NormalRows"/> lignes, ou <see cref="AttachPanelLayout.UsageRows"/> en mode <paramref name="usage"/> ; et la carte des zones
+    /// cliquables (onglets), calculée avec le même rendu. Rapide ; chaque ligne occupe au plus <paramref name="columns"/> − 1 colonnes.
     /// </summary>
     /// <param name="usageRefused">Le mode usage est voulu mais le terminal est trop bas : mode normal, avec une brève indication.</param>
-    IReadOnlyList<string> Render(AttachPanelInfo info, string target, int columns, bool usage = false, bool usageRefused = false);
+    AttachPanelFrame RenderFrame(AttachPanelInfo info, string target, int columns, bool usage = false, bool usageRefused = false);
 }
 
 /// <summary>Navigation entre les sessions d'un groupe (<c>Ctrl+b n</c>/<c>p</c>/<c>1</c>…<c>9</c>) et numérotation des onglets du panneau.</summary>

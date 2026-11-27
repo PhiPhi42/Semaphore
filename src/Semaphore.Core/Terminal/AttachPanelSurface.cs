@@ -30,6 +30,9 @@ internal sealed class AttachPanelSurface
     private string _target = "";
     private AttachPanelInfo? _info;
     private IReadOnlyList<string> _lines = [];
+    private IReadOnlyList<PanelZone> _zones = [];
+    private MouseModes? _terminalMouse; // modes souris que sem a demandés au terminal (null : on ne sait pas, tout réécrire)
+    private bool _mouseDirty;
     private int _columns, _rows, _panelRows = AttachPanelLayout.NormalRows;
     private bool _enabled, _usageWanted, _active, _usageActive, _usageRefused, _marginSet, _drawPending, _marginPending, _closed;
 
@@ -59,6 +62,46 @@ internal sealed class AttachPanelSurface
         {
             lock (_gate) return _usageActive && !_closed;
         }
+    }
+
+    /// <summary>sem pilote la souris du terminal (panneau affiché, attache en cours) : les événements souris sont à lui avant d'être, éventuellement, à la session.</summary>
+    internal bool MouseActive
+    {
+        get
+        {
+            lock (_gate) return _active && !_closed;
+        }
+    }
+
+    /// <summary>
+    /// Que se trouve-t-il sous le point (colonne <paramref name="x"/>, ligne <paramref name="y"/>, à partir de 1) ? Dans le panneau (<c>InPanel</c>), avec la zone
+    /// cliquable éventuelle ; hors du panneau, c'est l'écran de la session (mêmes coordonnées : le panneau est en bas).
+    /// </summary>
+    internal (bool InPanel, PanelZone? Zone) HitTest(int x, int y)
+    {
+        lock (_gate)
+        {
+            if (!_active || _closed) return (false, null);
+            var top = _rows - _panelRows + 1;
+            if (y < top || y > _rows) return (false, null);
+            var row = y - top;
+            return (true, _zones.FirstOrDefault(z => z.Row == row && x - 1 >= z.Start && x - 1 < z.End));
+        }
+    }
+
+    /// <summary>Modes souris actuellement demandés par la session (suivis même quand sem pilote la souris).</summary>
+    internal MouseModes SessionMouseModes
+    {
+        get
+        {
+            lock (_gate) return _filter.Mouse;
+        }
+    }
+
+    /// <summary>L'événement souris encodé comme la session l'a demandé, ou null (elle n'a demandé aucun suivi, ou l'événement n'est pas de ceux qu'elle veut).</summary>
+    internal byte[]? EncodeForSession(MouseReport report)
+    {
+        lock (_gate) return _filter.Mouse.Encode(report);
     }
 
     /// <summary>Lignes du pseudo-terminal pour la taille actuelle du terminal.</summary>
@@ -120,15 +163,17 @@ internal sealed class AttachPanelSurface
         lock (_gate)
         {
             if (_closed) return;
-            if (!_active)
-            {
-                _terminal.Write(payload); // pas de panneau : comme avant, sans filtre
-                return;
-            }
+            // Toujours filtré : ?9001h (win32-input-mode) n'atteint jamais le terminal du client, panneau ou non ; sans panneau, rien d'autre n'est réécrit.
             var filtered = _filter.Process(payload);
-            _drawPending |= _filter.RedrawRequested;
-            _marginPending |= _filter.MarginLost;
+            if (_active)
+            {
+                _drawPending |= _filter.RedrawRequested;
+                _marginPending |= _filter.MarginLost;
+                if (_filter.TerminalReset) _terminalMouse = null; // un reset complet a effacé la souris demandée par sem
+                _mouseDirty |= _filter.MouseChanged || _filter.TerminalReset;
+            }
             _filter.Acknowledge();
+            _filter.AcknowledgeMouse();
             Flush(filtered);
         }
     }
@@ -156,8 +201,8 @@ internal sealed class AttachPanelSurface
     {
         lock (_gate)
         {
-            if (_closed || !_active) return;
-            Flush(_filter.Expire());
+            if (_closed) return;
+            Flush(_filter.Expire()); // octets retenus abandonnés, même sans panneau
         }
     }
 
@@ -283,12 +328,20 @@ internal sealed class AttachPanelSurface
         _usageActive = _active && _usageWanted && !_usageRefused;
         _panelRows = _usageActive ? AttachPanelLayout.UsageRows : AttachPanelLayout.NormalRows;
         _filter.ContentRows = _active ? _rows - _panelRows : 0;
-        if (_active && !was) _filter.Reset();
+        _filter.InterceptMouse = _active; // panneau affiché : sem pilote la souris du terminal, les demandes de la session sont suivies mais pas relayées
+        if (_active && !was)
+        {
+            _filter.Reset();
+            (_terminalMouse, _mouseDirty) = (null, true); // on ne sait pas ce que la session avait demandé au terminal : tout réécrire
+        }
         if (!_active && was)
         {
             var held = _filter.Reset(); // octets d'une séquence retenue : transmis tels quels
             if (held.Length > 0) _terminal.Write(held);
             _drawPending = _marginPending = false;
+            // La souris du terminal est rendue à la session : exactement les modes qu'elle a demandés (relayés directement à partir de maintenant).
+            _terminal.Write(Encoding.ASCII.GetBytes(_filter.Mouse.Absolute()));
+            (_terminalMouse, _mouseDirty) = (null, false);
         }
         if (_active) Render();
     }
@@ -298,7 +351,8 @@ internal sealed class AttachPanelSurface
         if (_panel is null || _info is null) return;
         try
         {
-            _lines = _panel.Render(_info, _target, _columns, _usageActive, _usageRefused); // une erreur de rendu laisse les lignes précédentes (cosmétique)
+            var frame = _panel.RenderFrame(_info, _target, _columns, _usageActive, _usageRefused); // une erreur de rendu laisse le panneau précédent (cosmétique)
+            (_lines, _zones) = (frame.Lines, frame.Zones);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -336,19 +390,36 @@ internal sealed class AttachPanelSurface
             if (filtered.Length > 0) _terminal.Write(filtered);
             return;
         }
-        if ((!_drawPending && !_marginPending) || !_filter.Safe)
+        var safe = _filter.Safe;
+        var draw = safe && (_drawPending || _marginPending);
+        var mouse = safe ? TakeMouseText() : [];
+        if (!draw && mouse.Length == 0)
         {
             if (filtered.Length > 0) _terminal.Write(filtered);
             return;
         }
 
-        var panel = Compose(_marginPending);
-        var all = new byte[filtered.Length + panel.Length];
+        var panel = draw ? Compose(_marginPending) : [];
+        var all = new byte[filtered.Length + panel.Length + mouse.Length];
         filtered.CopyTo(all, 0);
         panel.CopyTo(all, filtered.Length);
-        if (_marginPending) _marginSet = true;
-        _drawPending = _marginPending = false;
+        mouse.CopyTo(all, filtered.Length + panel.Length);
+        if (draw)
+        {
+            if (_marginPending) _marginSet = true;
+            _drawPending = _marginPending = false;
+        }
         _terminal.Write(all);
+    }
+
+    // Modes souris à demander au terminal : ceux du panneau (clics, molette en SGR) plus les glissés ou mouvements que la session a demandés.
+    private byte[] TakeMouseText()
+    {
+        if (!_mouseDirty) return [];
+        var desired = MouseModes.ForPanel(_filter.Mouse);
+        var text = _terminalMouse is { } current ? MouseModes.Diff(current, desired) : desired.Absolute();
+        (_terminalMouse, _mouseDirty) = (desired, false);
+        return Encoding.ASCII.GetBytes(text);
     }
 
     // Curseur sauvegardé (DECSC) puis restauré (DECRC, avec attributs, jeu de caractères et mode d'origine) : la position du programme n'est pas touchée.

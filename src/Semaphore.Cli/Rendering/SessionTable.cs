@@ -13,7 +13,7 @@ public sealed record TableStyle(bool Roomy, bool Highlight = false, bool RowSepa
     /// <summary>Pour <c>sem ls</c> : bordure légère, marges de 2, pas d'espace entre les sessions.</summary>
     public static readonly TableStyle List = new(true);
     /// <summary>Pour le tableau de bord aéré.</summary>
-    public static readonly TableStyle Dashboard = new(true, Highlight: true, RowSeparators: true);
+    public static readonly TableStyle Dashboard = new(true, Highlight: true); // aéré : sections, bordures, surlignage ; une seule ligne par session (pas d'interligne)
 }
 
 /// <summary>
@@ -133,7 +133,7 @@ public static class SessionTable
         for (var i = 0; i < sessions.Count; i++)
         {
             var s = sessions[i];
-            if (i > 0 && style.RowSeparators) table.AddEmptyRow(); // aéré : une ligne vide entre les sessions
+            if (i > 0 && style.RowSeparators) table.AddEmptyRow(); // (non utilisé par le tableau de bord : une ligne par session)
             var selected = s.Id == selectedId;
             var highlight = selected && style.Highlight;
             var name = Fmt.Safe(s.Name, layout.NameWidth - 2);

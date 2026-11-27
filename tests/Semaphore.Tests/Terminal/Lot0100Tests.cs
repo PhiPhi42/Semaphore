@@ -288,7 +288,8 @@ public class Lot0100Tests
         Assert.Contains("Agents · 7 j", blocks, StringComparison.Ordinal);
         Assert.Contains("Explore", blocks, StringComparison.Ordinal);
         Assert.Contains(" 1 alpha ●", Plain(lines[6]), StringComparison.Ordinal); // onglets
-        Assert.Contains("alpha", Plain(lines[7]), StringComparison.Ordinal);       // session courante
+        Assert.Contains("Ctrl+b puis", Plain(lines[7]), StringComparison.Ordinal); // ligne de la session courante (son nom est dans l'onglet)
+        Assert.DoesNotContain("alpha", Plain(lines[7]), StringComparison.Ordinal);
         Assert.Equal(2, AttachPanel.Compose(Info(), "sem:1", 140, Now).Count);     // mode normal inchangé
     }
 

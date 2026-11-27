@@ -24,7 +24,7 @@ public sealed class ConsoleAttachTerminal : IAttachTerminal
     internal const string LeaveAlternateScreenSequence = "\u001b[?1049l" + AttachClient.Win32InputOff;
 
     /// <summary>Remise en état à la réception de SIGTERM ou d'une exception non gérée : marge de défilement pleine, win32-input-mode coupé.</summary>
-    internal const string EmergencySequence = "\u001b[r" + AttachClient.Win32InputOff;
+    internal const string EmergencySequence = "\u001b[r" + AttachClient.MouseOff + AttachClient.Win32InputOff;
 
     public bool AlternateScreen
     {

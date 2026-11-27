@@ -15,8 +15,12 @@ namespace Semaphore.Core.Terminal;
 /// injecter quoi que ce soit à ce moment-là corromprait l'affichage. Ces états ont un délai de garde (<see cref="SynchronizedLimit"/>, <see cref="StuckLimit"/>) :
 /// un programme qui ne les termine jamais ne prive pas le panneau d'affichage indéfiniment.</item>
 /// </list>
-/// Seules les séquences CSI dont les paramètres sont encore des chiffres et des points-virgules sont retenues (candidates à la réécriture) ;
-/// tout le reste est transmis au fil de l'eau. <c>CAN</c> et <c>SUB</c> annulent la séquence en cours. Classe pure, non thread-safe : l'appelant sérialise les appels.
+/// <para>
+/// Les modes souris (<c>?9</c>, <c>?1000</c>, <c>?1002</c>, <c>?1003</c>, <c>?1005</c>, <c>?1006</c>, <c>?1015</c>) sont retirés de la sortie quand <see cref="InterceptMouse"/>
+/// (sem pilote la souris du terminal : le panneau est affiché) et suivis dans tous les cas (<see cref="Mouse"/>).
+/// </para>
+/// Seules les séquences CSI dont les paramètres sont encore des chiffres et des points-virgules (si <see cref="ContentRows"/> est positif : DECSTBM) ou qui commencent
+/// par « ? » (modes) sont retenues (candidates à la réécriture) ; tout le reste est transmis au fil de l'eau. <c>CAN</c> et <c>SUB</c> annulent la séquence en cours. Classe pure, non thread-safe : l'appelant sérialise les appels.
 /// </summary>
 public sealed class PanelOutputFilter
 {
@@ -37,12 +41,27 @@ public sealed class PanelOutputFilter
     private readonly StringBuilder _params = new();
     private readonly StringBuilder _intermediates = new();
     private bool _withhold;
+    private bool _privateMode; // la CSI en cours commence par « ? » (modes privés)
     private bool _stringIsOsc; // BEL ne termine qu'une chaîne OSC ; les autres (DCS…) ne finissent que par ST
     private int _utf8;         // octets de continuation attendus pour terminer le caractère UTF-8 en cours
     private bool _synchronized;
     private bool _cursorSaved;
 
     public PanelOutputFilter(TimeProvider? time = null) => _time = time ?? TimeProvider.System;
+
+    /// <summary>Retire les demandes de mode souris de la session au lieu de les relayer (sem pilote la souris du terminal) ; elles sont suivies dans tous les cas.</summary>
+    public bool InterceptMouse { get; set; }
+
+    /// <summary>Modes souris actuellement demandés par la session (suivis même sans interception).</summary>
+    public MouseModes Mouse { get; private set; }
+
+    /// <summary>Les modes souris de la session ont changé depuis le dernier <see cref="AcknowledgeMouse"/>.</summary>
+    public bool MouseChanged { get; private set; }
+
+    /// <summary>Un reset complet (<c>ESC c</c>, <c>CSI ! p</c>) est passé : le terminal a perdu tous ses modes, y compris la souris que sem lui avait demandée.</summary>
+    public bool TerminalReset { get; private set; }
+
+    public void AcknowledgeMouse() => MouseChanged = TerminalReset = false;
 
     /// <summary>Nombre de lignes laissées au programme (lignes du terminal moins le panneau) ; 0 ou moins : aucune réécriture.</summary>
     public int ContentRows { get; set; }
@@ -170,6 +189,7 @@ public sealed class PanelOutputFilter
                         _params.Clear();
                         _intermediates.Clear();
                         _withhold = _held.Count == 2; // ESC déjà transmis (contrôle intercalé) : plus candidate à la réécriture
+                        _privateMode = false;
                         _state = State.Csi;
                         return;
                     case (byte)']' or (byte)'P' or (byte)'X' or (byte)'^' or (byte)'_': // OSC, DCS, SOS, PM, APC : chaîne jusqu'à ST (ou BEL pour OSC)
@@ -270,7 +290,11 @@ public sealed class PanelOutputFilter
         {
             case >= 0x30 and <= 0x3F: // paramètres (chiffres, « ; », et « ? < = > : »)
                 _params.Append((char)b);
-                if (_withhold && !(b is >= (byte)'0' and <= (byte)'9' || b == ';')) _withhold = false; // plus candidate à la réécriture
+                if (_params.Length == 1 && b == '?') _privateMode = true;
+                var digit = b is >= (byte)'0' and <= (byte)'9' || b == ';';
+                // Candidate à la réécriture : modes privés (« ?1000 »…) toujours, DECSTBM seulement si des lignes sont réservées (sans panneau, rien n'est retenu).
+                var candidate = _privateMode ? digit || (b == '?' && _params.Length == 1) : digit && ContentRows > 0;
+                if (_withhold && !candidate) _withhold = false; // plus candidate à la réécriture
                 if (_withhold) _held.Add(b);
                 else
                 {
@@ -315,7 +339,7 @@ public sealed class PanelOutputFilter
         {
             switch ((char)final)
             {
-                case 'r' when _withhold: // DECSTBM : les paramètres sont tous numériques (sinon la séquence n'est plus retenue)
+                case 'r' when _withhold && !_privateMode: // DECSTBM : les paramètres sont tous numériques (sinon la séquence n'est plus retenue)
                     RedrawRequested = true;
                     if (ContentRows > 0 && TryClampMargins(parameters, out var margins))
                     {
@@ -336,17 +360,46 @@ public sealed class PanelOutputFilter
                     _cursorSaved = false;
                     break;
                 case 'h' or 'l' when parameters.StartsWith('?'):
+                    var on = final == 'h';
+                    List<string> kept = [];
+                    var dropped = false;
                     foreach (var part in parameters[1..].Split(';'))
-                        switch (part)
+                    {
+                        var drop = false;
+                        if (int.TryParse(part, out var mode))
                         {
-                            case "2026":
-                                if (final == 'h' && !_synchronized) _synchronizedSince = _now;
-                                _synchronized = final == 'h';
-                                break;
-                            case "1049" or "1047" or "47":
-                                RedrawRequested = MarginLost = true; // chaque tampon d'écran a sa marge (iTerm2, Windows Terminal)
-                                break;
+                            switch (mode)
+                            {
+                                case 2026:
+                                    if (on && !_synchronized) _synchronizedSince = _now;
+                                    _synchronized = on;
+                                    break;
+                                case 1049 or 1047 or 47:
+                                    RedrawRequested = MarginLost = true; // chaque tampon d'écran a sa marge (iTerm2, Windows Terminal)
+                                    break;
+                                default:
+                                    if (MouseModes.IsMouseMode(mode))
+                                    {
+                                        var next = Mouse.With(mode, on);
+                                        if (next != Mouse)
+                                        {
+                                            Mouse = next;
+                                            MouseChanged = true;
+                                        }
+                                        drop = InterceptMouse && _withhold;
+                                    }
+                                    break;
+                            }
                         }
+                        if (drop) dropped = true;
+                        else kept.Add(part);
+                    }
+                    if (dropped)
+                    {
+                        _held.Clear(); // la séquence est réécrite sans les modes retirés (rien du tout s'il n'en reste aucun)
+                        if (kept.Count > 0) output.AddRange(Encoding.ASCII.GetBytes($"\u001b[?{string.Join(';', kept)}{(char)final}"));
+                        rewritten = true;
+                    }
                     break;
             }
         }
@@ -363,6 +416,12 @@ public sealed class PanelOutputFilter
     private void HardReset()
     {
         RedrawRequested = MarginLost = true;
+        if (Mouse != default)
+        {
+            Mouse = default;
+            MouseChanged = true;
+        }
+        TerminalReset = true;
         _cursorSaved = false;
         _synchronized = false;
     }

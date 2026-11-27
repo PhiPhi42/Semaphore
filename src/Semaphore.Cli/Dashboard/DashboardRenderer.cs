@@ -116,9 +116,9 @@ public sealed class DashboardRenderer
         var finished = window.Count - active;
         var sectionLines = 0;
         var sections = 0;
-        // titre de section (1) + tableau : bordure haute, en-têtes, trait, n lignes + (n-1) traits, bordure basse
-        if (active > 0 || window.Count == 0) { sectionLines += 2 * Math.Max(active, 1) + 4; sections++; }
-        if (finished > 0) { sectionLines += 2 * finished + 4; sections++; }
+        // titre de section (1) + tableau : bordure haute, en-têtes, trait, n lignes (une par session, sans interligne), bordure basse
+        if (active > 0 || window.Count == 0) { sectionLines += Math.Max(active, 1) + 5; sections++; }
+        if (finished > 0) { sectionLines += finished + 5; sections++; }
         if (sections == 2) sectionLines += 1; // ligne vide entre les sections
 
         var lines = 3 + Math.Max(sectionLines, sidePanelLines); // titre, usage, ligne vide ; le panneau de droite peut être plus haut
@@ -167,8 +167,8 @@ public sealed class DashboardRenderer
             left.Add(new Markup(title));
             left.Add(SessionTable.Build(rows, panel.TableWidth, v.SelectedId, style: TableStyle.Dashboard));
             var tableStart = line + 1;
-            for (var i = 0; i < rows.Count; i++) _hits.Add((tableStart + 3 + 2 * i, rows[i].Id)); // bordure, en-têtes, trait, puis une ligne sur deux
-            line = tableStart + 2 * Math.Max(rows.Count, 1) + 3;
+            for (var i = 0; i < rows.Count; i++) _hits.Add((tableStart + 3 + i, rows[i].Id)); // bordure, en-têtes, trait, puis une ligne par session
+            line = tableStart + Math.Max(rows.Count, 1) + 4; // bordure haute, en-têtes, trait, n lignes, bordure basse
         }
 
         var active = page.Where(s => s.State != SessionState.Finished).ToList();

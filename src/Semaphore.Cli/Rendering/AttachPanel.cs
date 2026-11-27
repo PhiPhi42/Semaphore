@@ -100,16 +100,24 @@ public sealed class AttachPanel : IAttachPanel
         }
     }
 
-    public IReadOnlyList<string> Render(AttachPanelInfo info, string target, int columns, bool usage = false, bool usageRefused = false)
+    public AttachPanelFrame RenderFrame(AttachPanelInfo info, string target, int columns, bool usage = false, bool usageRefused = false)
     {
-        lock (_renderGate) return Compose(info, target, columns, _time.GetUtcNow(), usage, usageRefused, _offscreen);
+        lock (_renderGate) return ComposeFrame(info, target, columns, _time.GetUtcNow(), usage, usageRefused, _offscreen);
     }
+
+    /// <summary>Les lignes du panneau (voir <see cref="RenderFrame"/>).</summary>
+    public IReadOnlyList<string> Render(AttachPanelInfo info, string target, int columns, bool usage = false, bool usageRefused = false) =>
+        RenderFrame(info, target, columns, usage, usageRefused).Lines;
 
     /// <summary>
     /// Les lignes du panneau pour un terminal de <paramref name="columns"/> colonnes (chacune occupe au plus <c>columns − 1</c> colonnes) : deux lignes, ou
     /// <see cref="AttachPanelLayout.UsageRows"/> en mode <paramref name="usage"/> (les deux lignes sont alors les dernières).
     /// </summary>
     public static IReadOnlyList<string> Compose(AttachPanelInfo info, string target, int columns, DateTimeOffset now, bool usage = false, bool usageRefused = false,
+        OffscreenRenderer? offscreen = null) => ComposeFrame(info, target, columns, now, usage, usageRefused, offscreen).Lines;
+
+    /// <summary>Les lignes du panneau et la carte de ses zones cliquables (onglet tableau de bord, onglets de session ; colonnes en cellules).</summary>
+    public static AttachPanelFrame ComposeFrame(AttachPanelInfo info, string target, int columns, DateTimeOffset now, bool usage = false, bool usageRefused = false,
         OffscreenRenderer? offscreen = null)
     {
         var width = Math.Max(1, columns - 1);
@@ -120,9 +128,10 @@ public sealed class AttachPanel : IAttachPanel
             : ViewOf(info.Views, current);
         List<string> lines = [];
         if (usage) lines.AddRange(UsageArea(info, width, now, offscreen));
-        lines.Add(TabsLine(tabs, info.Views, current, width));
+        var (tabsLine, zones) = TabsLine(tabs, info.Views, current, width, rowIndex: lines.Count);
+        lines.Add(tabsLine);
         lines.Add(DetailLine(info, current, currentView, target, width, now, usageRefused));
-        return lines;
+        return new AttachPanelFrame(lines, zones);
     }
 
     // ---- Mode usage : séparateur puis blocs (forfait, modèles, agents) ----
@@ -188,21 +197,42 @@ public sealed class AttachPanel : IAttachPanel
         return (text, cells);
     }
 
-    private static string TabsLine(IReadOnlyList<HostedSession> sessions, IReadOnlyList<SessionView> views, HostedSession? current, int width)
+    // Onglet du tableau de bord, toujours le premier et toujours visible (même quand les onglets sont tronqués) : « 0 ⌂ tableau », cohérent avec Ctrl+b 0.
+    private const string DashboardLabel = "tableau";
+    private static readonly string DashboardTab = $" \u001b[{Grey}m0{Reset} \u001b[{Grey}m⌂{Reset} {DashboardLabel} ";
+    private static readonly int DashboardCells = 1 + 1 + 1 + 1 + 1 + DashboardLabel.Length + 1;
+
+    // Onglets : celui du tableau de bord puis ceux des sessions ; renvoie aussi la carte des zones cliquables (colonnes en cellules, ligne = rowIndex).
+    private static (string Line, IReadOnlyList<PanelZone> Zones) TabsLine(IReadOnlyList<HostedSession> sessions, IReadOnlyList<SessionView> views, HostedSession? current,
+        int width, int rowIndex)
     {
-        if (sessions.Count == 0) return "";
+        List<PanelZone> zones = [new PanelZone(rowIndex, 0, DashboardCells, PanelZoneKind.Dashboard)];
+        if (sessions.Count == 0) return (DashboardTab, zones);
         var tabs = sessions.Select((s, i) => MakeTab(i + 1, s, views, current is not null && s.Id == current.Id)).ToList();
+
+        (string, IReadOnlyList<PanelZone>) Build(IReadOnlyList<(string Text, int Cells)> parts, int first, string lead, string tail)
+        {
+            var line = new StringBuilder(DashboardTab).Append(lead);
+            var column = DashboardCells + Cells(StripSgr(lead));
+            for (var i = 0; i < parts.Count; i++)
+            {
+                line.Append(parts[i].Text);
+                zones.Add(new PanelZone(rowIndex, column, column + parts[i].Cells, PanelZoneKind.Session, sessions[first + i].Target));
+                column += parts[i].Cells;
+            }
+            return (line.Append(tail).ToString(), zones);
+        }
 
         for (var max = 24; max >= 6; max -= 2)
         {
             var parts = tabs.Select(t => Part(t, max)).ToList();
-            if (parts.Sum(p => p.Cells) <= width) return string.Concat(parts.Select(p => p.Text));
+            if (DashboardCells + parts.Sum(p => p.Cells) <= width) return Build(parts, 0, "", "");
         }
 
-        // Trop d'onglets : une fenêtre autour de la courante, avec « ‹ » / « › » pour ce qui est caché.
+        // Trop d'onglets : une fenêtre autour de la courante, avec « ‹ » / « › » pour ce qui est caché ; l'onglet du tableau de bord reste en tête.
         var small = tabs.Select(t => Part(t, 6)).ToList();
         var index = Math.Max(0, tabs.FindIndex(t => t.IsCurrent));
-        int low = index, high = index, used = small[index].Cells + 2; // 2 colonnes réservées aux repères
+        int low = index, high = index, used = DashboardCells + small[index].Cells + 2; // 2 colonnes réservées aux repères
         while (true)
         {
             var grew = false;
@@ -218,31 +248,32 @@ public sealed class AttachPanel : IAttachPanel
             }
             if (!grew) break;
         }
-        var line = new StringBuilder();
-        line.Append(low > 0 ? $"\u001b[{Grey}m‹{Reset}" : " ");
-        for (var i = low; i <= high; i++) line.Append(small[i].Text);
-        line.Append(high < small.Count - 1 ? $"\u001b[{Grey}m›{Reset}" : "");
-        return line.ToString();
+        return Build(small.GetRange(low, high - low + 1), low, low > 0 ? $"\u001b[{Grey}m‹{Reset}" : "", high < small.Count - 1 ? $"\u001b[{Grey}m›{Reset}" : "");
     }
+
+    private static string StripSgr(string text) => Regex.Replace(text, "\u001b\\[[0-9;]*m", "");
 
     // ---- Ligne 2 : session courante ----
 
-    private sealed class Segment(string key, string text, int cells, string? shortText = null, int shortCells = 0, string? raw = null)
+    private sealed class Segment(string key, string text, int cells, string? shortText = null, int shortCells = 0, string? raw = null,
+        IReadOnlyList<(string Text, int Cells)>? alternatives = null)
     {
+        /// <summary>Versions de plus en plus courtes, utilisées l'une après l'autre quand la largeur manque (étape « :short »).</summary>
+        internal Queue<(string Text, int Cells)> Alternatives { get; } =
+            new(alternatives ?? (shortText is null ? [] : [(shortText, shortCells)]));
+
         /// <summary>Texte brut de l'action attendue, pour pouvoir le tronquer.</summary>
         internal string? Raw { get; } = raw;
         internal string Key { get; } = key;
         internal string Text { get; set; } = text;
         internal int Cells { get; set; } = cells;
-        internal string? ShortText { get; } = shortText;
-        internal int ShortCells { get; } = shortCells;
         internal bool Dropped { get; set; }
     }
 
-    // Ordre de suppression quand la largeur manque : forfait 7 j, forfait 5 h, agents, modèle, nom, puis le rappel est raccourci, le contexte perd ses tokens,
+    // Ordre de suppression quand la largeur manque : forfait 7 j, forfait 5 h, agents, modèle, puis le rappel est raccourci, le contexte perd ses tokens,
     // l'action attendue est tronquée ; le rappel puis le contexte disparaissent en dernier.
     private static readonly string[] Steps =
-        ["limit7", "limit5", "usagehint", "agents", "model", "name", "hint:short", "context:short", "needs:trunc", "hint", "context"];
+        ["limit7", "limit5", "usagehint", "agents", "model", "hint:short", "hint:short", "context:short", "needs:trunc", "hint", "context"];
 
     private static string DetailLine(AttachPanelInfo info, HostedSession? session, SessionView? view, string target, int width, DateTimeOffset now,
         bool usageRefused = false)
@@ -254,9 +285,6 @@ public sealed class AttachPanel : IAttachPanel
             var fit = Fit(needs, NeedsMaxCells);
             segments.Add(new Segment("needs", NeedsText(fit), 2 + Cells(fit), raw: needs));
         }
-
-        var name = session is null ? Clean(view?.Name ?? target) : NameOf(session, view);
-        segments.Add(new Segment("name", $"\u001b[1m{name}{Reset}", Cells(name)));
 
         if (ModelName(view?.Model) is { Length: > 0 } model) segments.Add(new Segment("model", model, Cells(model)));
 
@@ -280,10 +308,12 @@ public sealed class AttachPanel : IAttachPanel
             segments.Add(new Segment("usagehint", $"\u001b[33m{refused}{Reset}", Cells(refused)));
         }
 
-        const string hint = "Ctrl+b 0 tableau · n/p · d quitter", hintShort = "^b 0 · n/p · d";
-        segments.Add(new Segment("hint", $"\u001b[{Grey}m{hint}{Reset}", Cells(hint), $"\u001b[{Grey}m{hintShort}{Reset}", Cells(hintShort)));
+        // Rappel explicite : Ctrl+b est un préfixe, la commande vient ensuite. Versions plus courtes quand la largeur manque.
+        const string hint = "Ctrl+b puis : 0 tableau · n/p · d quitter · u usage · s masquer", hintMedium = "Ctrl+b puis : 0 tableau · n/p · d quitter", hintShort = "Ctrl+b+d quitter";
+        segments.Add(new Segment("hint", $"\u001b[{Grey}m{hint}{Reset}", Cells(hint), alternatives:
+            [($"\u001b[{Grey}m{hintMedium}{Reset}", Cells(hintMedium)), ($"\u001b[{Grey}m{hintShort}{Reset}", Cells(hintShort))]));
 
-        // Ordre d'affichage = ordre de création : action attendue, nom, modèle, contexte, agents, forfait 5 h, 7 j, rappel.
+        // Ordre d'affichage = ordre de création : action attendue, modèle, contexte, agents, forfait 5 h, 7 j, rappel. Le nom de la session n'y est plus : l'onglet courant le montre.
         foreach (var step in Steps)
         {
             if (Total(segments) <= width) break;
@@ -318,9 +348,8 @@ public sealed class AttachPanel : IAttachPanel
         }
         else if (parts[1] == "short")
         {
-            if (segment.ShortText is null) return;
-            segment.Text = segment.ShortText;
-            segment.Cells = segment.ShortCells;
+            if (!segment.Alternatives.TryDequeue(out var shorter)) return;
+            (segment.Text, segment.Cells) = shorter;
         }
         else // tronquer l'action attendue pour qu'elle tienne, sans descendre sous 12 colonnes
         {
