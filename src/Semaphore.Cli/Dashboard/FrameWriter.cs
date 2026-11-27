@@ -48,13 +48,23 @@ public sealed class OffscreenRenderer
 }
 
 /// <summary>
-/// Écrit une image de l'écran en ne touchant que ce qui a changé : chaque ligne modifiée est repositionnée (<c>CUP</c>), réécrite puis complétée par un effacement
-/// jusqu'en fin de ligne (<c>EL</c>), le tout dans une seule chaîne (un seul appel d'écriture). Image identique : rien. Image complète (première, après un
-/// effacement ou un changement de taille) : écran effacé puis toutes les lignes.
+/// Écrit une image de l'écran en ne touchant que ce qui a changé : chaque ligne modifiée est repositionnée (<c>CUP</c>), effacée (<c>EL</c>, avant l'écriture :
+/// effacer après une ligne pleine largeur toucherait le dernier caractère, laissé en attente de retour à la ligne) puis réécrite, le tout dans une seule chaîne
+/// (un seul appel d'écriture). Image identique : rien. Image complète (première, après un effacement ou un changement de taille) : écran effacé puis toutes les
+/// lignes. Une image de rattrapage (toutes les lignes réécrites, sans effacer l'écran) est faite au plus toutes les <see cref="CatchUpEvery"/> : une
+/// ligne abîmée par un événement extérieur ne reste pas affichée indéfiniment.
 /// </summary>
-public sealed class FrameDiffer
+public sealed class FrameDiffer(TimeProvider? time = null, TimeSpan? catchUpEvery = null)
 {
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
     private List<string>? _previous;
+    private DateTimeOffset _lastFull;
+
+    /// <summary>Délai entre deux images de rattrapage.</summary>
+    public TimeSpan CatchUpEvery { get; } = catchUpEvery ?? TimeSpan.FromSeconds(10);
+
+    /// <summary>Lignes de la dernière image (0 avant la première) : le curseur se place en dessous à la sortie.</summary>
+    public int LineCount => _previous?.Count ?? 0;
 
     /// <summary>Oublie l'image précédente : la prochaine mise à jour est complète (écran modifié par ailleurs, taille changée).</summary>
     public void Invalidate() => _previous = null;
@@ -62,24 +72,37 @@ public sealed class FrameDiffer
     /// <summary>Texte à écrire pour passer à <paramref name="lines"/> ; vide si rien n'a changé.</summary>
     public string Update(IReadOnlyList<string> lines)
     {
+        var now = _time.GetUtcNow();
         var text = new StringBuilder();
         if (_previous is null)
         {
             text.Append("\u001b[2J");
             for (var i = 0; i < lines.Count; i++) AppendLine(text, i, lines[i]);
+            _lastFull = now;
         }
         else
         {
+            var all = now - _lastFull >= CatchUpEvery; // rattrapage : tout réécrire, sans effacer l'écran (pas de clignotement)
             for (var i = 0; i < lines.Count; i++)
-                if (i >= _previous.Count || _previous[i] != lines[i]) AppendLine(text, i, lines[i]);
+                if (all || i >= _previous.Count || _previous[i] != lines[i]) AppendLine(text, i, lines[i]);
             for (var i = lines.Count; i < _previous.Count; i++) text.Append($"\u001b[{i + 1};1H\u001b[2K"); // lignes disparues
+            if (all) _lastFull = now;
         }
         _previous = [.. lines];
         return text.ToString();
     }
 
-    // Style remis à zéro en fin de ligne : une ligne ne dépend jamais de la précédente.
-    private static void AppendLine(StringBuilder text, int index, string line) => text.Append($"\u001b[{index + 1};1H{line}\u001b[0m\u001b[K");
+    /// <summary>
+    /// À la sortie de l'affichage : retour à la ligne automatique rétabli (les invites qui suivent en ont besoin) et curseur sous l'image, pour que
+    /// les invites écrites sans effacer l'écran ne s'impriment pas sur le tableau.
+    /// </summary>
+    public string Exit() => $"\u001b[?7h\u001b[{Math.Max(1, LineCount)};1H\r\n";
+
+    /// <summary>Coupe le retour à la ligne automatique : une ligne pleine largeur ne fait jamais défiler l'écran.</summary>
+    public const string DisableWrap = "\u001b[?7l";
+
+    // Position, effacement de la ligne, texte, style remis à zéro : une ligne ne dépend jamais de la précédente.
+    private static void AppendLine(StringBuilder text, int index, string line) => text.Append($"\u001b[{index + 1};1H\u001b[2K{line}\u001b[0m");
 }
 
 /// <summary>
@@ -89,7 +112,7 @@ public sealed class FrameDiffer
 /// </summary>
 public sealed class LiveLoop(
     Func<bool> inputAvailable, Func<bool> handleInput, Func<int> version, Func<(int Width, int Height)> size,
-    Action invalidate, Action draw, Func<bool> cancelled, Action idle)
+    Action invalidate, Action<(int Width, int Height)> draw, Func<bool> cancelled, Action idle)
 {
     /// <summary>Entrées traitées au plus entre deux images (une saisie continue ne doit pas figer l'affichage).</summary>
     public const int MaxBatch = 256;
@@ -125,7 +148,7 @@ public sealed class LiveLoop(
 
             if (redraw)
             {
-                draw();
+                draw(current); // la taille lue pour cette image : une seule lecture
                 redraw = false;
             }
             else

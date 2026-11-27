@@ -120,7 +120,12 @@ public sealed class DashboardCommand : Command<DashboardSettings>
     public int RunLocal(bool inner, CancellationToken cancellationToken)
     {
         _inner = inner;
-        Console.CancelKeyPress += (_, _) => { Console.Out.Write(MouseDecoder.Disable); Console.CursorVisible = true; };
+        Console.CancelKeyPress += (_, _) => { Console.Out.Write(MouseDecoder.Disable + "\u001b[?7h"); Console.CursorVisible = true; };
+        // Tué par SIGTERM ou fermé : souris, curseur et retour à la ligne automatique rétablis (le terminal du shell ne doit pas en garder la trace).
+        EventHandler restore = (_, _) => RestoreTerminal();
+        UnhandledExceptionEventHandler crash = (_, _) => RestoreTerminal();
+        AppDomain.CurrentDomain.ProcessExit += restore;
+        AppDomain.CurrentDomain.UnhandledException += crash;
         _density = _prefs.Load().Density;
         _actions.RefreshTmuxChrome(); // noms de fenêtres + barre d'état dès le lancement
         _returnShortcut = _actions.ReturnShortcut();
@@ -142,6 +147,8 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         }
         finally
         {
+            AppDomain.CurrentDomain.ProcessExit -= restore;
+            AppDomain.CurrentDomain.UnhandledException -= crash;
             Console.CursorVisible = true;
             _usage.Flush();
             _actions.LeaveAlternateScreen(); // sortie définitive : le shell retrouve son écran (backend natif)
@@ -151,19 +158,32 @@ public sealed class DashboardCommand : Command<DashboardSettings>
 
     // ---- boucle Live ---------------------------------------------------------------------------------------------
 
+    private static void RestoreTerminal()
+    {
+        try
+        {
+            Console.Out.Write(MouseDecoder.Disable + "\u001b[?7h\u001b[?25h");
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            // la sortie est déjà fermée
+        }
+    }
+
     private Key RunLive(CancellationToken ct)
     {
         var result = Key.None;
         // Le rafraîchissement (ps, tmux, claude agents, transcriptions) tourne en tâche de fond : l'interface reste réactive.
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var refresher = Task.Run(() => RefreshLoop(stop.Token), CancellationToken.None);
+        var differ = new FrameDiffer();
         try
         {
             // Suivi souris (clics, molette) pendant l'affichage seulement : désactivé pendant les invites et à la sortie.
-            Console.Out.Write(MouseDecoder.Enable);
+            // Retour à la ligne automatique coupé : une ligne pleine largeur ne fait jamais défiler l'écran.
+            Console.Out.Write(MouseDecoder.Enable + FrameDiffer.DisableWrap);
             // Pas de Spectre Live : il réécrit tout l'écran à chaque rafraîchissement, ce qui sature une console lente (Windows Terminal). L'image est
             // rendue hors écran (rognée en bas à la hauteur du terminal) puis seules les lignes modifiées sont écrites, en un seul appel.
-            var differ = new FrameDiffer();
             var offscreen = new OffscreenRenderer(AnsiConsole.Console);
             new LiveLoop(
                 inputAvailable: () => Console.KeyAvailable,
@@ -177,13 +197,17 @@ public sealed class DashboardCommand : Command<DashboardSettings>
                 version: () => Volatile.Read(ref _version),
                 size: () => (Console.WindowWidth, Console.WindowHeight),
                 invalidate: differ.Invalidate,
-                draw: () => Draw(differ, offscreen),
+                draw: size => Draw(differ, offscreen, size.Width, size.Height),
                 cancelled: () => ct.IsCancellationRequested,
-                idle: () => Thread.Sleep(40)).Run();
+                idle: () => Thread.Sleep(IdleWait)).Run();
         }
         finally
         {
+            // Souris coupée, retour à la ligne rétabli, curseur sous l'image : les invites qui n'effacent pas l'écran (envoi, confirmation, pause…)
+            // s'impriment sous le tableau, pas dessus.
             Console.Out.Write(MouseDecoder.Disable);
+            Stdout.Write(Encoding.UTF8.GetBytes(differ.Exit()));
+            Stdout.Flush();
             stop.Cancel();
             try { refresher.Wait(); } catch (AggregateException) { }
         }
@@ -322,16 +346,18 @@ public sealed class DashboardCommand : Command<DashboardSettings>
 
     private static readonly Stream Stdout = Console.OpenStandardOutput();
 
-    private void Draw(FrameDiffer differ, OffscreenRenderer offscreen)
+    // Attente quand rien ne bouge : assez courte pour que les touches répondent, assez longue pour ne pas occuper un cœur.
+    private const int IdleWait = 12;
+
+    private void Draw(FrameDiffer differ, OffscreenRenderer offscreen, int width, int height)
     {
-        var (width, height) = (Console.WindowWidth, Console.WindowHeight);
-        var text = differ.Update(offscreen.Render(Render(), width, height));
+        var text = differ.Update(offscreen.Render(Render(width, height), width, height));
         if (text.Length == 0) return; // image identique : rien à écrire
         Stdout.Write(Encoding.UTF8.GetBytes(text)); // un seul appel d'écriture (Console.Out découpe par blocs de 256 caractères)
         Stdout.Flush();
     }
 
-    private IRenderable Render()
+    private IRenderable Render(int width, int height)
     {
         DashboardView view;
         lock (_lock)
@@ -339,7 +365,7 @@ public sealed class DashboardCommand : Command<DashboardSettings>
             view = new DashboardView(_sessions, _usageReport, _selectedId, _refreshError, _catalog.Warning, _showAll, _density,
                 _returnShortcut, _time.GetUtcNow(), _inner, _plan);
         }
-        return _renderer2.Render(view, Console.WindowWidth, Console.WindowHeight);
+        return _renderer2.Render(view, width, height);
     }
 
     // ---- actions hors Live -----------------------------------------------------------------------------------------

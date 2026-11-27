@@ -80,6 +80,8 @@ internal sealed class FakeTerminal : IAttachTerminal
     internal void ChangeSize(int cols, int rows)
     {
         CurrentSize = (cols, rows);
+        // La surveillance n'est posée qu'au début du relais : un changement de taille plus tôt serait perdu (comme dans la vraie vie, sans importance).
+        SpinWait.SpinUntil(() => _onResize is not null, TimeSpan.FromSeconds(5));
         _onResize?.Invoke();
     }
 

@@ -53,6 +53,15 @@ internal sealed class AttachPanelSurface
         }
     }
 
+    /// <summary>Lignes du pseudo-terminal pour la taille actuelle du terminal.</summary>
+    internal int PtyRowsNow
+    {
+        get
+        {
+            lock (_gate) return PtyRows(_rows, _active);
+        }
+    }
+
     /// <summary>Lignes à donner au pseudo-terminal de la session pour un terminal de <paramref name="rows"/> lignes.</summary>
     internal static int PtyRows(int rows, bool panelActive) => panelActive ? rows - PanelRows : rows;
 

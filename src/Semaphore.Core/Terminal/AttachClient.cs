@@ -84,15 +84,26 @@ public sealed class AttachClient
     private readonly IAttachPanel? _panel;
     private readonly TimeSpan _panelRefresh;
     private readonly TimeProvider? _time;
+    private readonly TimeSpan _silenceBeforeRedraw;
+
+    // Dernière taille demandée par ce client pour chaque session (Attach, Resize) : la liste de l'hôte peut être périmée (autre terminal, demande en vol),
+    // ce que ce client a lui-même demandé ne l'est pas.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (int Cols, int Rows)> _requested = new();
+
+    /// <summary>Silence (aucune sortie de la session) après lequel une attache sans coup de colonnes − 1 le fait quand même : l'écran serait resté vide.</summary>
+    private static readonly TimeSpan DefaultSilence = TimeSpan.FromMilliseconds(300);
 
     /// <param name="open">Ouvre un canal vers l'hôte (SemException si l'hôte ne répond pas).</param>
     /// <param name="list">Sessions de l'hôte, pour le titre et la navigation <c>n</c>/<c>p</c>/<c>1</c>…<c>9</c>.</param>
     /// <param name="panel">Panneau d'information en bas du terminal ; sans lui, la session occupe tout le terminal.</param>
     /// <param name="panelRefresh">Période de rafraîchissement du panneau (2 s par défaut) ; <see cref="Timeout.InfiniteTimeSpan"/> : pas de rafraîchissement (tests).</param>
     /// <param name="time">Horloge des délais de garde du panneau (tests).</param>
+    /// <param name="silenceBeforeRedraw">Silence de la session après l'attache au bout duquel un redessin est forcé si l'attache n'en a pas provoqué (300 ms par défaut) ;
+    /// <see cref="Timeout.InfiniteTimeSpan"/> : jamais (tests).</param>
     public AttachClient(IAttachTerminal terminal, Func<IHostChannel> open, Func<IReadOnlyList<HostedSession>> list, IAttachPanel? panel = null,
-        TimeSpan? panelRefresh = null, TimeProvider? time = null)
+        TimeSpan? panelRefresh = null, TimeProvider? time = null, TimeSpan? silenceBeforeRedraw = null)
     {
+        _silenceBeforeRedraw = silenceBeforeRedraw ?? DefaultSilence;
         _time = time;
         _terminal = terminal;
         _open = open;
@@ -137,7 +148,11 @@ public sealed class AttachClient
             var (cols, rows) = _terminal.Size;
             var hosted = SafeList(); // une seule lecture de l'hôte pour l'attache : taille du pseudo-terminal, nom, panneau
             var ptyRows = surface.Configure(target, cols, rows, surface.Available && hosted is not null ? new AttachPanelInfo(hosted, [], null) : null);
+            var current = hosted?.FirstOrDefault(s => s.Target == target || s.Id == target);
+            var sizeKey = current?.Id ?? target;
+            var asked = _requested.TryGetValue(sizeKey, out var previous) ? previous : ((int, int)?)null;
             channel.Send(new HostRequest { Op = HostOps.Attach, Target = target, Cols = cols, Rows = ptyRows });
+            _requested[sizeKey] = (cols, ptyRows);
             var response = ReadResponse(channel) ?? throw new SemException("L'hôte de sessions a fermé la connexion.");
             if (!response.Ok) throw new SemException(response.Error ?? "L'hôte de sessions a refusé l'attache.");
             target = response.Target ?? target; // l'identifiant donné peut désigner la session par son Id
@@ -146,10 +161,14 @@ public sealed class AttachClient
             Write("\u001b[2J\u001b[H" + $"\u001b]0;{TextSanitizer.StripControl($"sem · {name} — {ReturnHint.Shortcut} tableau de bord")}\u0007");
             surface.Paint();
             // Chaque redimensionnement fait tout redessiner à Claude Code (coûteux sous Windows) : l'attache à la taille voulue en est déjà un quand le
-            // pseudo-terminal n'avait pas cette taille ; le coup de colonnes − 1 n'est utile que s'il l'avait déjà (ou si on ne le sait pas).
-            var current = hosted?.FirstOrDefault(s => s.Target == target || s.Id == target);
-            if (current is not { Cols: > 0, Rows: > 0 } || (current.Cols, current.Rows) == (cols, ptyRows)) Redraw(channel, target, cols, ptyRows);
-            return Relay(channel, target, name, surface);
+            // pseudo-terminal n'avait pas cette taille ; le coup de colonnes − 1 n'est utile que s'il l'avait déjà. On ne se fie à la taille de la liste que si
+            // elle est connue et cohérente avec ce que ce client a lui-même demandé ; sinon (ou si elle est égale à la taille voulue), le coup est donné.
+            // Une liste périmée qui laisserait l'écran vide est rattrapée par le silence de la session (voir Relay).
+            var listed = current is { Cols: > 0, Rows: > 0 } ? (current.Cols, current.Rows) : ((int, int)?)null;
+            var trusted = listed is not null && (asked is null || asked == listed);
+            var kick = !trusted || listed == (cols, ptyRows);
+            if (kick) Redraw(channel, sizeKey, target, cols, ptyRows);
+            return Relay(channel, target, sizeKey, name, surface, redrawIfSilent: !kick);
         }
         finally
         {
@@ -173,16 +192,24 @@ public sealed class AttachClient
     }
 
     // L'hôte a déjà mis le terminal à la taille du client ; un coup de colonnes−1 puis colonnes force un redessin même à taille égale.
-    private void Redraw(IHostChannel channel, string target, int cols, int rows)
+    private void Redraw(IHostChannel channel, string sizeKey, string target, int cols, int rows)
     {
         if (cols < 2) return;
-        channel.Send(new HostRequest { Op = HostOps.Resize, Target = target, Cols = cols - 1, Rows = rows });
+        SendResize(channel, sizeKey, target, cols - 1, rows);
         Thread.Sleep(RedrawPause);
+        SendResize(channel, sizeKey, target, cols, rows);
+    }
+
+    // Toute demande de taille passe ici : elle est mémorisée pour juger de la liste de l'hôte à la prochaine attache.
+    private void SendResize(IHostChannel channel, string sizeKey, string target, int cols, int rows)
+    {
+        _requested[sizeKey] = (cols, rows);
         channel.Send(new HostRequest { Op = HostOps.Resize, Target = target, Cols = cols, Rows = rows });
     }
 
-    private Step Relay(IHostChannel channel, string target, string name, AttachPanelSurface surface)
+    private Step Relay(IHostChannel channel, string target, string sizeKey, string name, AttachPanelSurface surface, bool redrawIfSilent)
     {
+        var outputSeen = 0;
         using var stop = new CancellationTokenSource();
         var refreshStop = new CancellationTokenSource(); // jamais libéré : le fil de rafraîchissement peut survivre à Relay
         var gate = new object();
@@ -202,7 +229,7 @@ public sealed class AttachClient
                 lock (resizeGate)
                 {
                     var (cols, rows) = _terminal.Size;
-                    channel.Send(new HostRequest { Op = HostOps.Resize, Target = target, Cols = cols, Rows = surface.Resize(cols, rows) });
+                    SendResize(channel, sizeKey, target, cols, surface.Resize(cols, rows));
                 }
             }
             catch (Exception ex) when (IsConnectionError(ex))
@@ -210,8 +237,30 @@ public sealed class AttachClient
                 // l'attache est déjà en train de se terminer
             }
         });
-        var input = new Thread(() => ForwardInput(channel, target, stop.Token, Decide, surface, resizeGate)) { IsBackground = true, Name = "sem-attache-entree" };
+        var input = new Thread(() => ForwardInput(channel, target, sizeKey, stop.Token, Decide, surface, resizeGate)) { IsBackground = true, Name = "sem-attache-entree" };
         input.Start();
+
+        // Attache sans coup de colonnes − 1 (la liste de l'hôte disait que le pseudo-terminal n'avait pas la taille voulue) : si la session ne dit rien, la liste
+        // était périmée, aucun redessin n'a eu lieu et l'écran resterait vide. On donne le coup.
+        Timer? silence = null;
+        if (redrawIfSilent && _silenceBeforeRedraw != Timeout.InfiniteTimeSpan)
+            silence = new Timer(_ =>
+            {
+                if (Volatile.Read(ref outputSeen) != 0) return;
+                try
+                {
+                    lock (resizeGate)
+                    {
+                        var cols = _terminal.Size.Cols;
+                        Redraw(channel, sizeKey, target, cols, surface.PtyRowsNow);
+                    }
+                }
+                catch (Exception ex) when (IsConnectionError(ex))
+                {
+                    // l'attache est déjà en train de se terminer
+                }
+            }, null, _silenceBeforeRedraw, Timeout.InfiniteTimeSpan);
+
         Thread? refresh = null;
         if (surface.Available && _panelRefresh != Timeout.InfiniteTimeSpan)
         {
@@ -225,6 +274,7 @@ public sealed class AttachClient
             {
                 if (frame.Type == FrameType.Output)
                 {
+                    Volatile.Write(ref outputSeen, 1);
                     surface.Output(frame.Payload);
                     continue;
                 }
@@ -243,6 +293,7 @@ public sealed class AttachClient
         }
         finally
         {
+            silence?.Dispose();
             stop.Cancel();
             refreshStop.Cancel();
             input.Join(InputStopTimeout); // le fil d'entrée ne doit pas garder la main sur le terminal (le tableau de bord lit ensuite)
@@ -283,7 +334,7 @@ public sealed class AttachClient
         }
     }
 
-    private void ForwardInput(IHostChannel channel, string target, CancellationToken stop, Action<Step> decide, AttachPanelSurface surface,
+    private void ForwardInput(IHostChannel channel, string target, string sizeKey, CancellationToken stop, Action<Step> decide, AttachPanelSurface surface,
         object resizeGate)
     {
         var parser = new PrefixParser();
@@ -308,7 +359,7 @@ public sealed class AttachClient
                     }
                     if (item.Command == 's')
                     {
-                        if (surface.Available) ToggleSurface(channel, target, surface, resizeGate);
+                        if (surface.Available) ToggleSurface(channel, target, sizeKey, surface, resizeGate);
                         continue;
                     }
                     if (Command(item.Command, target) is { } step)
@@ -331,14 +382,14 @@ public sealed class AttachClient
     }
 
     // Ctrl+b s : le panneau apparaît ou disparaît, le pseudo-terminal de la session gagne ou perd ses deux lignes.
-    private void ToggleSurface(IHostChannel channel, string target, AttachPanelSurface surface, object resizeGate)
+    private void ToggleSurface(IHostChannel channel, string target, string sizeKey, AttachPanelSurface surface, object resizeGate)
     {
         try
         {
             lock (resizeGate)
             {
                 var (cols, rows) = _terminal.Size; // taille courante, pas celle du dernier redimensionnement vu
-                channel.Send(new HostRequest { Op = HostOps.Resize, Target = target, Cols = cols, Rows = surface.Toggle(cols, rows) });
+                SendResize(channel, sizeKey, target, cols, surface.Toggle(cols, rows));
             }
         }
         catch (Exception ex) when (IsConnectionError(ex))

@@ -28,7 +28,7 @@ public class Lot091Tests(ITestOutputHelper output)
         var first = differ.Update(frame);
         var second = differ.Update(frame);
 
-        Assert.Equal($"{Esc}[2J{Esc}[1;1Ha{Esc}[0m{Esc}[K{Esc}[2;1Hb{Esc}[0m{Esc}[K{Esc}[3;1Hc{Esc}[0m{Esc}[K", first);
+        Assert.Equal($"{Esc}[2J{Esc}[1;1H{Esc}[2Ka{Esc}[0m{Esc}[2;1H{Esc}[2Kb{Esc}[0m{Esc}[3;1H{Esc}[2Kc{Esc}[0m", first);
         Assert.Equal("", second);
     }
 
@@ -40,7 +40,7 @@ public class Lot091Tests(ITestOutputHelper output)
 
         var text = differ.Update(["a", "B", "c"]);
 
-        Assert.Equal($"{Esc}[2;1HB{Esc}[0m{Esc}[K", text);
+        Assert.Equal($"{Esc}[2;1H{Esc}[2KB{Esc}[0m", text); // effacée avant d'être écrite : jamais d'effacement après une ligne pleine largeur
     }
 
     [Fact]
@@ -50,7 +50,7 @@ public class Lot091Tests(ITestOutputHelper output)
         differ.Update(["a", "b", "c"]);
 
         Assert.Equal($"{Esc}[3;1H{Esc}[2K", differ.Update(["a", "b"]));
-        Assert.Equal($"{Esc}[3;1Hz{Esc}[0m{Esc}[K", differ.Update(["a", "b", "z"]));
+        Assert.Equal($"{Esc}[3;1H{Esc}[2Kz{Esc}[0m", differ.Update(["a", "b", "z"]));
     }
 
     [Fact]
@@ -63,8 +63,40 @@ public class Lot091Tests(ITestOutputHelper output)
         var text = differ.Update(["a", "b"]);
 
         Assert.StartsWith($"{Esc}[2J", text, StringComparison.Ordinal);
-        Assert.Contains($"{Esc}[1;1Ha", text, StringComparison.Ordinal);
-        Assert.Contains($"{Esc}[2;1Hb", text, StringComparison.Ordinal);
+        Assert.Contains($"{Esc}[1;1H{Esc}[2Ka", text, StringComparison.Ordinal);
+        Assert.Contains($"{Esc}[2;1H{Esc}[2Kb", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_la_sortie_l_autowrap_est_retabli_et_le_curseur_se_place_sous_l_image()
+    {
+        var differ = new FrameDiffer();
+        Assert.Equal($"{Esc}[?7h{Esc}[1;1H\r\n", differ.Exit()); // avant la première image
+
+        differ.Update(["a", "b", "c", "d", "e"]);
+
+        Assert.Equal($"{Esc}[?7h{Esc}[5;1H\r\n", differ.Exit()); // les invites suivantes s'impriment sous le tableau
+        Assert.Equal($"{Esc}[?7l", FrameDiffer.DisableWrap);
+    }
+
+    [Fact]
+    public void Une_image_de_rattrapage_reecrit_toutes_les_lignes_sans_effacer_l_ecran_au_plus_toutes_les_dix_secondes()
+    {
+        var time = new FakeTime(DateTimeOffset.UnixEpoch);
+        var differ = new FrameDiffer(time);
+        string[] frame = ["a", "b"];
+        differ.Update(frame);
+
+        time.Now += TimeSpan.FromSeconds(9);
+        Assert.Equal("", differ.Update(frame)); // identique, pas encore l'heure
+
+        time.Now += TimeSpan.FromSeconds(2);
+        var catchUp = differ.Update(frame);
+        Assert.Equal($"{Esc}[1;1H{Esc}[2Ka{Esc}[0m{Esc}[2;1H{Esc}[2Kb{Esc}[0m", catchUp);
+        Assert.DoesNotContain($"{Esc}[2J", catchUp, StringComparison.Ordinal);
+
+        time.Now += TimeSpan.FromSeconds(1);
+        Assert.Equal("", differ.Update(frame)); // le délai repart de ce rattrapage
     }
 
     private static IAnsiConsole FakeRealConsole() => AnsiConsole.Create(new AnsiConsoleSettings
@@ -103,7 +135,7 @@ public class Lot091Tests(ITestOutputHelper output)
         Assert.Equal("", same);
         Assert.True(movedBytes > 0, "la sélection a changé");
         Assert.True(movedBytes * 4 < fullBytes, $"{movedBytes} octets contre {fullBytes}");
-        Assert.True(moved.Split($"{Esc}[0m{Esc}[K").Length - 1 <= 4, "au plus les lignes de la sélection (anciennes et nouvelle) sont réécrites");
+        Assert.True(moved.Split($"{Esc}[2K").Length - 1 <= 4, "au plus les lignes de la sélection (anciennes et nouvelle) sont réécrites");
     }
 
     [Fact]
@@ -128,6 +160,7 @@ public class Lot091Tests(ITestOutputHelper output)
         internal int StopAtHandled = int.MaxValue;
         internal Action? OnIdle;
         internal bool Cancelled;
+        internal readonly List<(int, int)> DrawnSizes = [];
 
         internal void Run() => new LiveLoop(
             inputAvailable: () => Pending > 0,
@@ -140,7 +173,11 @@ public class Lot091Tests(ITestOutputHelper output)
             version: () => Version,
             size: () => Size,
             invalidate: () => Invalidations++,
-            draw: () => Draws++,
+            draw: size =>
+            {
+                Draws++;
+                DrawnSizes.Add(size);
+            },
             cancelled: () => Cancelled,
             idle: () =>
             {
@@ -194,6 +231,7 @@ public class Lot091Tests(ITestOutputHelper output)
 
         Assert.Equal(1, script.Invalidations);
         Assert.Equal(2, script.Draws);
+        Assert.Equal([(100, 30), (80, 24)], script.DrawnSizes); // chaque image reçoit la taille lue pour elle
     }
 
     [Fact]
@@ -219,7 +257,7 @@ public class Lot091Tests(ITestOutputHelper output)
             script.Pending--;
             script.Handled++;
             return false;
-        }, () => 0, () => (1, 1), () => { }, () =>
+        }, () => 0, () => (1, 1), () => { }, _ =>
         {
             script.Draws++;
             if (++passes == 3) script.Cancelled = true;
@@ -246,7 +284,7 @@ public class Lot091Tests(ITestOutputHelper output)
         {
             Interlocked.Increment(ref listCalls);
             return [session];
-        }, panel, Timeout.InfiniteTimeSpan);
+        }, panel, Timeout.InfiniteTimeSpan, silenceBeforeRedraw: Timeout.InfiniteTimeSpan);
         var run = new RunningAttach(client, "sem:1");
         TextCollector.Eventually(() => channel.Requests.Count >= 1, "requête d'attache");
         Thread.Sleep(150); // laisse partir un éventuel redimensionnement supplémentaire (pause de 40 ms avant le second)
@@ -272,6 +310,70 @@ public class Lot091Tests(ITestOutputHelper output)
 
         Assert.Equal([HostOps.Attach, HostOps.Resize, HostOps.Resize], requests.Select(r => r.Op));
         Assert.Equal([100, 99, 100], requests.Select(r => r.Cols!.Value));
+    }
+
+    [Fact]
+    public void Une_liste_perimee_qui_laisse_l_ecran_vide_est_rattrapee_par_le_silence_de_la_session()
+    {
+        var terminal = new FakeTerminal { CurrentSize = (100, 30) };
+        var channel = new FakeChannel();
+        // la liste dit 120x30 (donc « un redimensionnement suffira »), mais le pseudo-terminal est en réalité déjà en 100x30 : aucun redessin
+        var client = new AttachClient(terminal, () => channel, () => [Hosted(120, 30)], null, Timeout.InfiniteTimeSpan,
+            silenceBeforeRedraw: TimeSpan.FromMilliseconds(80));
+        var run = new RunningAttach(client, "sem:1");
+
+        TextCollector.Eventually(() => channel.Requests.Count >= 3, "le coup de rattrapage après le silence");
+        channel.Event(HostEvent.Closed);
+        _ = run.Result;
+
+        Assert.Equal([HostOps.Attach, HostOps.Resize, HostOps.Resize], channel.Requests.Select(r => r.Op));
+        Assert.Equal([100, 99, 100], channel.Requests.Select(r => r.Cols!.Value));
+    }
+
+    [Fact]
+    public void Une_session_qui_repond_apres_l_attache_n_a_pas_de_coup_de_rattrapage()
+    {
+        var terminal = new FakeTerminal { CurrentSize = (100, 30) };
+        var channel = new FakeChannel();
+        var client = new AttachClient(terminal, () => channel, () => [Hosted(120, 30)], null, Timeout.InfiniteTimeSpan,
+            silenceBeforeRedraw: TimeSpan.FromMilliseconds(300));
+        var run = new RunningAttach(client, "sem:1");
+        TextCollector.Eventually(() => channel.Requests.Count >= 1, "attache");
+
+        channel.Output("redessin de Claude");
+        terminal.WaitForText("redessin de Claude");
+        Thread.Sleep(400);
+        channel.Event(HostEvent.Closed);
+        _ = run.Result;
+
+        Assert.Single(channel.Requests);
+    }
+
+    [Fact]
+    public void Une_liste_incoherente_avec_les_tailles_que_ce_client_a_demandees_n_est_pas_crue()
+    {
+        var terminal = new FakeTerminal { CurrentSize = (100, 30) };
+        FakeChannel first = new(), second = new(), third = new();
+        var channels = new Queue<FakeChannel>([first, second, third]);
+        HostedSession[] stale =
+        [
+            Hosted(120, 30), // la liste ne bouge pas : elle dit toujours 120x30 pour sem:1
+            new() { Id = "s3", Target = "sem:3", Group = "sem", Position = 3, Title = "Gamma", Pid = 103, Cols = 120, Rows = 30 }
+        ];
+        var client = new AttachClient(terminal, () => channels.Dequeue(), () => stale, null, Timeout.InfiniteTimeSpan,
+            silenceBeforeRedraw: Timeout.InfiniteTimeSpan);
+        var run = new RunningAttach(client, "sem:1");
+
+        TextCollector.Eventually(() => first.Requests.Count >= 1, "attache à sem:1 : la liste est cohérente, un seul redimensionnement");
+        terminal.Type("n");
+        TextCollector.Eventually(() => second.Requests.Count >= 1, "attache à sem:3");
+        terminal.Type("p");
+        TextCollector.Eventually(() => third.Requests.Count >= 3, "retour à sem:1 : la liste (120x30) contredit ce que ce client a demandé (100x30)");
+        terminal.Type("d");
+        _ = run.Result;
+
+        Assert.Single(first.Requests);
+        Assert.Equal([HostOps.Attach, HostOps.Resize, HostOps.Resize], third.Requests.Select(r => r.Op));
     }
 
     [Fact]
