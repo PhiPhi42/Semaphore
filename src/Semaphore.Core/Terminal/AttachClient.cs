@@ -83,14 +83,17 @@ public sealed class AttachClient
     private readonly Func<IReadOnlyList<HostedSession>> _list;
     private readonly IAttachPanel? _panel;
     private readonly TimeSpan _panelRefresh;
+    private readonly TimeProvider? _time;
 
     /// <param name="open">Ouvre un canal vers l'hôte (SemException si l'hôte ne répond pas).</param>
     /// <param name="list">Sessions de l'hôte, pour le titre et la navigation <c>n</c>/<c>p</c>/<c>1</c>…<c>9</c>.</param>
     /// <param name="panel">Panneau d'information en bas du terminal ; sans lui, la session occupe tout le terminal.</param>
     /// <param name="panelRefresh">Période de rafraîchissement du panneau (2 s par défaut) ; <see cref="Timeout.InfiniteTimeSpan"/> : pas de rafraîchissement (tests).</param>
+    /// <param name="time">Horloge des délais de garde du panneau (tests).</param>
     public AttachClient(IAttachTerminal terminal, Func<IHostChannel> open, Func<IReadOnlyList<HostedSession>> list, IAttachPanel? panel = null,
-        TimeSpan? panelRefresh = null)
+        TimeSpan? panelRefresh = null, TimeProvider? time = null)
     {
+        _time = time;
         _terminal = terminal;
         _open = open;
         _list = list;
@@ -128,7 +131,7 @@ public sealed class AttachClient
     private Step RunOnce(string target)
     {
         using var channel = _open();
-        var surface = new AttachPanelSurface(_terminal, _panel);
+        var surface = new AttachPanelSurface(_terminal, _panel, _time);
         try
         {
             var (cols, rows) = _terminal.Size;
@@ -148,8 +151,9 @@ public sealed class AttachClient
         finally
         {
             Write(ResetModes);
-            surface.End(); // marge pleine et panneau effacé, avant de rendre la main au tableau de bord
-            if (_terminal.AlternateScreen) Write(AfterReset); // un programme a pu quitter l'écran alternatif : on y revient
+            // Un programme a pu quitter l'écran alternatif : on y revient (AfterReset). Marge pleine et panneau effacé, avant de rendre la main au tableau
+            // de bord, sur chacun des deux tampons d'écran (chacun a sa marge).
+            surface.End(_terminal.AlternateScreen ? AfterReset : "");
         }
     }
 
@@ -177,7 +181,9 @@ public sealed class AttachClient
     private Step Relay(IHostChannel channel, string target, string name, AttachPanelSurface surface)
     {
         using var stop = new CancellationTokenSource();
+        var refreshStop = new CancellationTokenSource(); // jamais libéré : le fil de rafraîchissement peut survivre à Relay
         var gate = new object();
+        var resizeGate = new object(); // les demandes de taille partent à l'hôte dans l'ordre où la surface les a calculées
         Step? decided = null;
 
         void Decide(Step step)
@@ -190,20 +196,23 @@ public sealed class AttachClient
         {
             try
             {
-                var (cols, rows) = _terminal.Size;
-                channel.Send(new HostRequest { Op = HostOps.Resize, Target = target, Cols = cols, Rows = surface.Resize(cols, rows) });
+                lock (resizeGate)
+                {
+                    var (cols, rows) = _terminal.Size;
+                    channel.Send(new HostRequest { Op = HostOps.Resize, Target = target, Cols = cols, Rows = surface.Resize(cols, rows) });
+                }
             }
             catch (Exception ex) when (IsConnectionError(ex))
             {
                 // l'attache est déjà en train de se terminer
             }
         });
-        var input = new Thread(() => ForwardInput(channel, target, stop.Token, Decide, surface)) { IsBackground = true, Name = "sem-attache-entree" };
+        var input = new Thread(() => ForwardInput(channel, target, stop.Token, Decide, surface, resizeGate)) { IsBackground = true, Name = "sem-attache-entree" };
         input.Start();
         Thread? refresh = null;
         if (surface.Available && _panelRefresh != Timeout.InfiniteTimeSpan)
         {
-            refresh = new Thread(() => RefreshPanel(surface, stop.Token)) { IsBackground = true, Name = "sem-attache-panneau" };
+            refresh = new Thread(() => RefreshPanel(surface, target, refreshStop.Token)) { IsBackground = true, Name = "sem-attache-panneau" };
             refresh.Start();
         }
 
@@ -232,8 +241,9 @@ public sealed class AttachClient
         finally
         {
             stop.Cancel();
+            refreshStop.Cancel();
             input.Join(InputStopTimeout); // le fil d'entrée ne doit pas garder la main sur le terminal (le tableau de bord lit ensuite)
-            refresh?.Join(InputStopTimeout); // une collecte en cours est abandonnée : son résultat serait ignoré (voir AttachPanelSurface.End)
+            refresh?.Join(InputStopTimeout); // une collecte lente n'est pas attendue : son résultat est ignoré (AttachPanelSurface.End) et le catalogue sérialise ses lectures
         }
 
         lock (gate)
@@ -241,24 +251,37 @@ public sealed class AttachClient
     }
 
     // Collecte des informations du panneau sur un fil de fond, jamais sur le fil de sortie. Une erreur laisse l'ancienne valeur (cosmétique).
-    private void RefreshPanel(AttachPanelSurface surface, CancellationToken stop)
+    // Le fil peut survivre à l'attache (collecte lente) : tout est dans le try, et son jeton n'est jamais libéré.
+    private void RefreshPanel(AttachPanelSurface surface, string target, CancellationToken stop)
     {
-        do
+        try
         {
-            try
+            while (!stop.IsCancellationRequested)
             {
-                var info = _panel!.Collect(_list());
-                if (!stop.IsCancellationRequested) surface.SetInfo(info);
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                // hôte injoignable, claude agents en échec, fichier illisible… : on réessaie à la prochaine période
+                try
+                {
+                    if (surface.Active) // panneau masqué ou terminal trop petit : rien à montrer, rien à collecter
+                    {
+                        var info = _panel!.Collect(_list(), target, stop);
+                        if (!stop.IsCancellationRequested) surface.SetInfo(info);
+                    }
+                    surface.Tick();
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    // hôte injoignable, claude agents en échec, fichier illisible, terminal fermé… : on réessaie à la prochaine période
+                }
+                if (stop.WaitHandle.WaitOne(_panelRefresh)) return;
             }
         }
-        while (!stop.WaitHandle.WaitOne(_panelRefresh));
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // le panneau est cosmétique : ce fil ne doit jamais faire tomber le processus
+        }
     }
 
-    private void ForwardInput(IHostChannel channel, string target, CancellationToken stop, Action<Step> decide, AttachPanelSurface surface)
+    private void ForwardInput(IHostChannel channel, string target, CancellationToken stop, Action<Step> decide, AttachPanelSurface surface,
+        object resizeGate)
     {
         var parser = new PrefixParser();
         var buffer = new byte[4096];
@@ -282,7 +305,7 @@ public sealed class AttachClient
                     }
                     if (item.Command == 's')
                     {
-                        if (surface.Available) ToggleSurface(channel, target, surface);
+                        if (surface.Available) ToggleSurface(channel, target, surface, resizeGate);
                         continue;
                     }
                     if (Command(item.Command, target) is { } step)
@@ -305,12 +328,15 @@ public sealed class AttachClient
     }
 
     // Ctrl+b s : le panneau apparaît ou disparaît, le pseudo-terminal de la session gagne ou perd ses deux lignes.
-    private void ToggleSurface(IHostChannel channel, string target, AttachPanelSurface surface)
+    private void ToggleSurface(IHostChannel channel, string target, AttachPanelSurface surface, object resizeGate)
     {
-        var ptyRows = surface.Toggle();
         try
         {
-            channel.Send(new HostRequest { Op = HostOps.Resize, Target = target, Cols = _terminal.Size.Cols, Rows = ptyRows });
+            lock (resizeGate)
+            {
+                var (cols, rows) = _terminal.Size; // taille courante, pas celle du dernier redimensionnement vu
+                channel.Send(new HostRequest { Op = HostOps.Resize, Target = target, Cols = cols, Rows = surface.Toggle(cols, rows) });
+            }
         }
         catch (Exception ex) when (IsConnectionError(ex))
         {

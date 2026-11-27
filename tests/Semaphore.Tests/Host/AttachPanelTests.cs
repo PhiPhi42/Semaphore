@@ -23,22 +23,36 @@ public class AttachPanelTests
     ];
 
     /// <summary>Panneau simulé : deux lignes reconnaissables, collecte comptée (ou en échec).</summary>
-    private sealed class FakePanel : IAttachPanel
+    internal sealed class FakePanel : IAttachPanel
     {
-        private int _collected;
+        private int _collected, _entered;
         internal bool Fail { get; set; }
+
+        /// <summary>Rendu constant (sans le nombre de collectes) : une nouvelle collecte ne change rien à l'écran.</summary>
+        internal bool Constant { get; set; }
+
+        /// <summary>Si renseigné, la collecte attend ce signal (collecte lente) sans tenir compte de l'annulation.</summary>
+        internal ManualResetEventSlim? Hold { get; set; }
+
         internal int Collected => Volatile.Read(ref _collected);
+        internal int Entered => Volatile.Read(ref _entered);
+        internal string? LastTarget { get; private set; }
+        internal bool? CancelledOnReturn { get; private set; }
         public bool Enabled { get; set; } = true;
 
-        public AttachPanelInfo Collect(IReadOnlyList<HostedSession> sessions)
+        public AttachPanelInfo Collect(IReadOnlyList<HostedSession> sessions, string target, CancellationToken cancellation)
         {
+            Interlocked.Increment(ref _entered);
+            LastTarget = target;
+            Hold?.Wait();
             Interlocked.Increment(ref _collected);
+            CancelledOnReturn = cancellation.IsCancellationRequested;
             if (Fail) throw new InvalidOperationException("collecte en échec");
             return new AttachPanelInfo(sessions, [], null);
         }
 
         public IReadOnlyList<string> Render(AttachPanelInfo info, string target, int columns) =>
-            [$"ONGLETS[{target}|{columns}|{info.Sessions.Count}|{Collected}]", $"DETAIL[{target}]"];
+            [Constant ? $"ONGLETS[{target}|{columns}]" : $"ONGLETS[{target}|{columns}|{info.Sessions.Count}|{Collected}]", $"DETAIL[{target}]"];
     }
 
     private sealed class Rig
@@ -163,7 +177,7 @@ public class AttachPanelTests
         var after = rig.Terminal.Output[before..];
         Assert.DoesNotContain($"{Esc}[1;30r", after, StringComparison.Ordinal);
         Assert.Contains($"{Esc}[1;28rcd", after, StringComparison.Ordinal);
-        Assert.Contains($"{Esc}7{Esc}[?6l{Esc}[29;1H", after, StringComparison.Ordinal); // panneau redessiné juste après (curseur sauvegardé puis restauré)
+        Assert.Contains($"{Esc}7{Esc}[?6l", after, StringComparison.Ordinal); // panneau redessiné juste après (curseur sauvegardé puis restauré)
         Assert.Contains($"{Esc}8", after, StringComparison.Ordinal);
     }
 
@@ -272,7 +286,8 @@ public class AttachPanelTests
         Assert.True(modes >= 0);
         var tail = output[modes..];
         Assert.Contains($"{Esc}[r", tail, StringComparison.Ordinal);                      // marge pleine
-        Assert.Contains($"{Esc}[29;1H{Esc}[2K{Esc}[30;1H{Esc}[2K", tail, StringComparison.Ordinal); // panneau effacé
+        Assert.Contains($"{Esc}[29;1H{Esc}[2K", tail, StringComparison.Ordinal); // panneau effacé
+        Assert.Contains($"{Esc}[30;1H{Esc}[2K", tail, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -377,5 +392,64 @@ public class AttachPanelTests
         terminal.Type("\u0002d");
 
         Assert.Equal("sem:3", run.Result.Target);
+    }
+
+    [Fact]
+    public void Une_collecte_plus_longue_que_l_attache_ne_fait_pas_tomber_le_processus_et_n_ecrit_plus_rien_apres_la_fin()
+    {
+        var rig = new Rig();
+        rig.Panel.Hold = new ManualResetEventSlim(false);
+        var channel = rig.Prepare();
+        var run = new RunningAttach(rig.Client(refresh: TimeSpan.FromMilliseconds(30)), "sem:1");
+        WaitForRequests(channel, 3);
+        TextCollector.Eventually(() => rig.Panel.Entered >= 1, "une collecte est en cours");
+        Assert.Equal("sem:1", rig.Panel.LastTarget);
+
+        rig.Terminal.Type("\u00020"); // retour au tableau de bord pendant la collecte
+        Assert.Equal(AttachExit.Dashboard, run.Result.Exit);
+        var length = rig.Terminal.Output.Length;
+
+        rig.Panel.Hold.Set(); // la collecte se termine bien après l'attache
+        TextCollector.Eventually(() => rig.Panel.Collected >= 1, "la collecte se termine");
+        Assert.True(rig.Panel.CancelledOnReturn); // elle a vu l'annulation
+        Thread.Sleep(150); // un jeton libéré, une écriture tardive ou une exception sur ce fil de fond se verraient ici
+        Assert.Equal(length, rig.Terminal.Output.Length);
+    }
+
+    [Fact]
+    public void A_la_sortie_la_marge_est_remise_apres_le_retour_en_ecran_alternatif_et_avant_aussi()
+    {
+        var rig = new Rig();
+        var channel = rig.Prepare();
+        var run = new RunningAttach(rig.Client(), "sem:1");
+        WaitForRequests(channel, 3);
+
+        rig.Terminal.Type("\u00020");
+        _ = run.Result;
+
+        var output = rig.Terminal.Output;
+        var modes = output.LastIndexOf(AttachClient.ResetModes, StringComparison.Ordinal);
+        var tail = output[modes..];
+        var alternate = tail.IndexOf(AttachClient.AfterReset, StringComparison.Ordinal);
+        Assert.True(alternate > 0, "retour en écran alternatif");
+        Assert.True(tail.IndexOf($"{Esc}[r", StringComparison.Ordinal) < alternate, "marge remise sur le tampon courant");
+        Assert.True(tail.LastIndexOf($"{Esc}[r", StringComparison.Ordinal) > alternate, "puis sur l'écran alternatif");
+    }
+
+    [Fact]
+    public void Un_panneau_inactif_transmet_la_sortie_sans_filtre_meme_coupee_en_pleine_sequence()
+    {
+        var rig = new Rig();
+        rig.Terminal.CurrentSize = (100, 8);
+        var channel = rig.Prepare();
+        var run = new RunningAttach(rig.Client(), "sem:1");
+        WaitForRequests(channel, 3);
+
+        channel.Output($"abc{Esc}[1;3");
+        WaitForOutput(rig.Terminal, $"abc{Esc}[1;3"); // pas de rétention
+        channel.Output("0r");
+        WaitForOutput(rig.Terminal, $"{Esc}[1;30r"); // et pas de réécriture
+        channel.Event(HostEvent.Closed);
+        _ = run.Result;
     }
 }

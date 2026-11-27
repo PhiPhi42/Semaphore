@@ -22,13 +22,14 @@ public sealed class AttachPanel : IAttachPanel
     private const int BarCells = 5;
     private const int NeedsMaxCells = 80;
 
-    private readonly Func<IReadOnlyList<SessionView>> _views;
+    private readonly Func<IReadOnlyCollection<string>, IReadOnlyList<SessionView>> _views;
     private readonly RateLimitStore _rates;
     private readonly PreferencesStore _preferences;
     private readonly TimeProvider _time;
 
-    /// <param name="views">Vues des sessions (<see cref="SessionCatalog.Load"/>) ; fonction paresseuse : le catalogue dépend du backend qui contient ce panneau.</param>
-    public AttachPanel(Func<IReadOnlyList<SessionView>> views, RateLimitStore rates, PreferencesStore preferences, TimeProvider time)
+    /// <param name="views">Vues des sessions hébergées dans les fenêtres données (<see cref="SessionCatalog.LoadForTargets"/>) ; fonction paresseuse : le catalogue
+    /// dépend du backend qui contient ce panneau.</param>
+    public AttachPanel(Func<IReadOnlyCollection<string>, IReadOnlyList<SessionView>> views, RateLimitStore rates, PreferencesStore preferences, TimeProvider time)
     {
         _views = views;
         _rates = rates;
@@ -42,7 +43,13 @@ public sealed class AttachPanel : IAttachPanel
         set => _preferences.Update(p => p with { AttachPanel = value });
     }
 
-    public AttachPanelInfo Collect(IReadOnlyList<HostedSession> sessions) => new(sessions, _views(), _rates.Load());
+    public AttachPanelInfo Collect(IReadOnlyList<HostedSession> sessions, string target, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        var shown = AttachNavigation.Tabs(sessions, target).Select(s => s.Target).ToList(); // seules les sessions des onglets sont lues
+        var views = shown.Count == 0 ? [] : _views(shown);
+        return new AttachPanelInfo(sessions, views, _rates.Load());
+    }
 
     public IReadOnlyList<string> Render(AttachPanelInfo info, string target, int columns) => Compose(info, target, columns, _time.GetUtcNow());
 
@@ -81,7 +88,7 @@ public sealed class AttachPanel : IAttachPanel
             _ => ('○', isCurrent ? "38;5;238" : Grey)
         };
         var name = NameOf(session, view);
-        return new Tab(index <= 9 ? index.ToString(CultureInfo.InvariantCulture) : "·", name.Length == 0 ? session.Target : name, dot, code, isCurrent);
+        return new Tab(index <= 9 ? index.ToString(CultureInfo.InvariantCulture) : "·", name.Length == 0 ? Clean(session.Target) : name, dot, code, isCurrent);
     }
 
     // Ex. « 1 cymanage ● » : un espace de part et d'autre ; la courante sur fond clair.

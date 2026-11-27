@@ -1,5 +1,6 @@
 using System.Text;
 using Semaphore.Core.Terminal;
+using Semaphore.Tests.Support;
 
 namespace Semaphore.Tests.Terminal;
 
@@ -154,7 +155,6 @@ public class PanelOutputFilterTests
         Assert.Equal($"{Esc}{input}", Run(filter, $"{Esc}{input}"));
 
         Assert.True(filter.RedrawRequested);
-        Assert.False(filter.MarginLost);
         filter.Acknowledge();
         Assert.False(filter.RedrawRequested);
     }
@@ -234,5 +234,167 @@ public class PanelOutputFilterTests
             Assert.Equal(text, Encoding.UTF8.GetString(output));
             Assert.True(filter.Safe);
         }
+    }
+
+    [Fact]
+    public void Un_caractere_UTF8_coupe_en_fin_de_bloc_apres_du_texte_est_detecte_meme_en_copie_par_bloc()
+    {
+        var filter = Filter();
+        var bytes = Encoding.UTF8.GetBytes("abc€");
+
+        filter.Process(bytes.AsSpan(0, 5)); // « abc » + 2 octets sur 3
+        Assert.False(filter.Safe);
+        filter.Process(bytes.AsSpan(5));
+        Assert.True(filter.Safe);
+    }
+
+    [Fact]
+    public void Une_chaine_OSC_se_termine_par_BEL_ou_ST_mais_un_DCS_seulement_par_ST()
+    {
+        var filter = Filter();
+
+        Run(filter, $"{Esc}]0;titre\u0007");
+        Assert.True(filter.Safe);
+
+        Run(filter, $"{Esc}Pq#0;2;0;0;0\u0007"); // BEL dans un DCS : la chaîne continue
+        Assert.False(filter.Safe);
+        Run(filter, $"{Esc}\\");
+        Assert.True(filter.Safe);
+    }
+
+    [Fact]
+    public void Un_ESC_dans_une_chaine_suivi_d_autre_chose_que_ST_ouvre_une_nouvelle_sequence()
+    {
+        var filter = Filter();
+
+        var output = Run(filter, $"{Esc}]0;titre{Esc}[1;30r");
+
+        Assert.Equal($"{Esc}]0;titre{Esc}[1;28r", output); // la chaîne est abandonnée, la marge réécrite
+        Assert.True(filter.Safe);
+    }
+
+    [Fact]
+    public void CAN_et_SUB_annulent_la_sequence_en_cours()
+    {
+        foreach (var cancel in new[] { "\u0018", "\u001a" })
+        {
+            var filter = Filter();
+
+            Assert.Equal($"{Esc}[1;3{cancel}0r", Run(filter, $"{Esc}[1;3{cancel}0r")); // « 0r » est du texte : pas de réécriture
+            Assert.True(filter.Safe);
+            Assert.Equal($"{Esc}]0;ti{cancel}", Run(filter, $"{Esc}]0;ti{cancel}")); // chaîne annulée
+            Assert.True(filter.Safe);
+            Assert.Equal($"{Esc}({cancel}x", Run(filter, $"{Esc}({cancel}x"));
+            Assert.True(filter.Safe);
+            Assert.Equal($"{Esc}{cancel}", Run(filter, $"{Esc}{cancel}"));
+            Assert.True(filter.Safe);
+        }
+    }
+
+    [Fact]
+    public void Un_controle_dans_une_sequence_ne_la_clot_pas()
+    {
+        var filter = Filter();
+
+        var output = Run(filter, $"{Esc}\n[2J");
+
+        Assert.Equal($"{Esc}\n[2J", output);
+        Assert.True(filter.RedrawRequested); // la séquence a bien été reconnue malgré le saut de ligne
+        Assert.True(filter.Safe);
+    }
+
+    [Fact]
+    public void Un_ESC_apres_un_intermediaire_ouvre_une_nouvelle_sequence()
+    {
+        var filter = Filter();
+
+        var output = Run(filter, $"{Esc}({Esc}[1;30r");
+
+        Assert.Equal($"{Esc}({Esc}[1;28r", output);
+        Assert.True(filter.Safe);
+    }
+
+    [Fact]
+    public void Un_ESC_seul_en_fin_de_trame_est_retenu_puis_rendu_apres_le_delai_de_garde()
+    {
+        var time = new FakeTime(DateTimeOffset.UnixEpoch);
+        var filter = new PanelOutputFilter(time) { ContentRows = 28 };
+
+        Assert.Equal("abc", Run(filter, $"abc{Esc}"));
+        Assert.False(filter.Safe);
+
+        time.Now += TimeSpan.FromSeconds(1);
+        Assert.Empty(filter.Expire());
+        Assert.False(filter.Safe);
+
+        time.Now += PanelOutputFilter.StuckLimit;
+        Assert.Equal(new byte[] { 0x1B }, filter.Expire()); // l'octet retenu est transmis, le flux est de nouveau sûr
+        Assert.True(filter.Safe);
+        Assert.Equal("x", Run(filter, "x"));
+    }
+
+    [Fact]
+    public void Une_mise_a_jour_synchronisee_jamais_terminee_n_empeche_plus_de_dessiner_apres_une_seconde()
+    {
+        var time = new FakeTime(DateTimeOffset.UnixEpoch);
+        var filter = new PanelOutputFilter(time) { ContentRows = 28 };
+        Run(filter, $"{Esc}[?2026h");
+
+        time.Now += PanelOutputFilter.SynchronizedLimit - TimeSpan.FromMilliseconds(10);
+        filter.Expire();
+        Assert.False(filter.Safe);
+
+        time.Now += TimeSpan.FromMilliseconds(20);
+        filter.Expire();
+        Assert.True(filter.Safe);
+    }
+
+    [Fact]
+    public void Un_curseur_sauvegarde_ou_une_chaine_jamais_terminee_sont_oublies_apres_le_delai_de_garde()
+    {
+        var time = new FakeTime(DateTimeOffset.UnixEpoch);
+        var filter = new PanelOutputFilter(time) { ContentRows = 28 };
+        Run(filter, $"{Esc}7{Esc}]0;titre");
+        Assert.False(filter.Safe);
+
+        time.Now += PanelOutputFilter.StuckLimit - TimeSpan.FromMilliseconds(10);
+        filter.Expire();
+        Assert.False(filter.Safe);
+
+        time.Now += TimeSpan.FromMilliseconds(20);
+        filter.Expire();
+        Assert.True(filter.Safe);
+    }
+
+    [Fact]
+    public void L_ecran_alternatif_remet_la_marge_en_cause_sauf_si_un_DECSTBM_suit_dans_la_meme_trame()
+    {
+        var filter = Filter();
+
+        Run(filter, $"{Esc}[?1049h");
+        Assert.True(filter.MarginLost);
+        Assert.True(filter.RedrawRequested);
+        filter.Acknowledge();
+
+        Run(filter, $"{Esc}[?1049l{Esc}[1;30r");
+        Assert.False(filter.MarginLost); // la marge posée juste après est déjà bornée par le filtre
+        Assert.True(filter.RedrawRequested);
+
+        Run(filter, $"{Esc}c{Esc}[r");
+        Assert.False(filter.MarginLost);
+        Run(filter, $"{Esc}c");
+        Assert.True(filter.MarginLost);
+    }
+
+    [Fact]
+    public void Reset_rend_les_octets_retenus_et_oublie_l_etat()
+    {
+        var filter = Filter();
+        Run(filter, $"{Esc}7{Esc}[?2026h{Esc}[1;3");
+
+        Assert.Equal($"{Esc}[1;3", Encoding.ASCII.GetString(filter.Reset()));
+
+        Assert.True(filter.Safe);
+        Assert.False(filter.RedrawRequested);
     }
 }

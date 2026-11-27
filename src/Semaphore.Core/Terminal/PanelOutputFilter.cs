@@ -8,28 +8,41 @@ namespace Semaphore.Core.Terminal;
 /// <list type="bullet">
 /// <item>DECSTBM (<c>CSI r</c>, <c>CSI t;b r</c>) : réécrit pour que le bas de la marge ne dépasse pas <see cref="ContentRows"/>.</item>
 /// <item>Effacements d'écran (<c>CSI J</c>, <c>0J</c>, <c>2J</c>, <c>3J</c>), <c>ESC c</c>, <c>CSI ! p</c>, écran alternatif (<c>?1049</c>, <c>?1047</c>, <c>?47</c>) :
-/// le panneau doit être redessiné (<see cref="RedrawRequested"/>) ; <c>ESC c</c> et <c>CSI ! p</c> remettent aussi la marge à zéro (<see cref="MarginLost"/>).</item>
+/// le panneau doit être redessiné (<see cref="RedrawRequested"/>). <c>ESC c</c>, <c>CSI ! p</c> et les changements d'écran alternatif remettent aussi la marge en
+/// cause (<see cref="MarginLost"/> : les marges sont propres à chaque tampon d'écran sur certains terminaux), sauf si un DECSTBM suit dans la même trame.</item>
 /// <item><see cref="Safe"/> : faux au milieu d'une séquence ou d'un caractère UTF-8 (les trames peuvent couper n'importe où), pendant une mise à jour synchronisée
 /// (<c>CSI ?2026h</c> … <c>l</c>) et tant que le programme a un curseur sauvegardé qu'il n'a pas restauré (<c>ESC 7</c>/<c>CSI s</c> sans <c>ESC 8</c>/<c>CSI u</c>) :
-/// injecter quoi que ce soit à ce moment-là corromprait l'affichage.</item>
+/// injecter quoi que ce soit à ce moment-là corromprait l'affichage. Ces états ont un délai de garde (<see cref="SynchronizedLimit"/>, <see cref="StuckLimit"/>) :
+/// un programme qui ne les termine jamais ne prive pas le panneau d'affichage indéfiniment.</item>
 /// </list>
 /// Seules les séquences CSI dont les paramètres sont encore des chiffres et des points-virgules sont retenues (candidates à la réécriture) ;
-/// tout le reste est transmis au fil de l'eau. Classe pure, non thread-safe : l'appelant sérialise les appels.
+/// tout le reste est transmis au fil de l'eau. <c>CAN</c> et <c>SUB</c> annulent la séquence en cours. Classe pure, non thread-safe : l'appelant sérialise les appels.
 /// </summary>
 public sealed class PanelOutputFilter
 {
     private enum State { Ground, Esc, EscInter, Csi, Str, StrEsc }
 
-    private const byte Escape = 0x1B;
+    private const byte Escape = 0x1B, Cancel = 0x18, Substitute = 0x1A, Bell = 0x07;
 
+    /// <summary>Durée au-delà de laquelle une mise à jour synchronisée (<c>?2026h</c>) non terminée n'empêche plus de dessiner (les terminaux la bornent aussi).</summary>
+    public static readonly TimeSpan SynchronizedLimit = TimeSpan.FromSeconds(1);
+
+    /// <summary>Durée au-delà de laquelle un curseur sauvegardé non restauré, une séquence ou une chaîne (OSC, DCS) inachevée sont considérés comme abandonnés.</summary>
+    public static readonly TimeSpan StuckLimit = TimeSpan.FromSeconds(3);
+
+    private readonly TimeProvider _time;
+    private DateTimeOffset _now, _synchronizedSince, _savedSince, _unsafeSince;
     private State _state = State.Ground;
     private readonly List<byte> _held = []; // début de séquence retenu (ESC, ESC [ 12 ;…) tant qu'elle peut être réécrite
     private readonly StringBuilder _params = new();
     private readonly StringBuilder _intermediates = new();
     private bool _withhold;
-    private int _utf8; // octets de continuation attendus pour terminer le caractère UTF-8 en cours
+    private bool _stringIsOsc; // BEL ne termine qu'une chaîne OSC ; les autres (DCS…) ne finissent que par ST
+    private int _utf8;         // octets de continuation attendus pour terminer le caractère UTF-8 en cours
     private bool _synchronized;
     private bool _cursorSaved;
+
+    public PanelOutputFilter(TimeProvider? time = null) => _time = time ?? TimeProvider.System;
 
     /// <summary>Nombre de lignes laissées au programme (lignes du terminal moins le panneau) ; 0 ou moins : aucune réécriture.</summary>
     public int ContentRows { get; set; }
@@ -40,18 +53,89 @@ public sealed class PanelOutputFilter
     /// <summary>Une séquence qui a pu effacer ou déplacer le panneau est passée depuis le dernier <see cref="Acknowledge"/>.</summary>
     public bool RedrawRequested { get; private set; }
 
-    /// <summary>La marge de défilement a été remise à zéro par le programme (<c>ESC c</c>, <c>CSI ! p</c>) : le panneau doit la rétablir.</summary>
+    /// <summary>La marge de défilement a pu être remise à zéro (<c>ESC c</c>, <c>CSI ! p</c>, changement d'écran alternatif) : le panneau doit la rétablir.</summary>
     public bool MarginLost { get; private set; }
 
     /// <summary>Prend en compte <see cref="RedrawRequested"/> et <see cref="MarginLost"/> (le panneau a été redessiné, ou le sera).</summary>
     public void Acknowledge() => RedrawRequested = MarginLost = false;
 
+    /// <summary>Oublie tout l'état (le panneau n'était pas affiché, ou ne l'est plus) ; renvoie les octets retenus, à écrire tels quels.</summary>
+    public byte[] Reset()
+    {
+        var held = _held.ToArray();
+        _held.Clear();
+        _state = State.Ground;
+        _utf8 = 0;
+        _synchronized = _cursorSaved = false;
+        RedrawRequested = MarginLost = false;
+        return held;
+    }
+
+    /// <summary>Applique les délais de garde (le temps passe aussi sans sortie) ; renvoie les octets retenus qui sont abandonnés, à écrire tels quels.</summary>
+    public byte[] Expire()
+    {
+        _now = _time.GetUtcNow();
+        return ExpireCore();
+    }
+
+    private byte[] ExpireCore()
+    {
+        if (_synchronized && _now - _synchronizedSince >= SynchronizedLimit) _synchronized = false;
+        if (_cursorSaved && _now - _savedSince >= StuckLimit) _cursorSaved = false;
+        if ((_state != State.Ground || _utf8 > 0) && _now - _unsafeSince >= StuckLimit)
+        {
+            var held = _held.ToArray();
+            _held.Clear();
+            _state = State.Ground;
+            _utf8 = 0;
+            return held;
+        }
+        return [];
+    }
+
     /// <summary>Filtre une trame de sortie ; renvoie les octets à écrire sur le terminal du client (des octets peuvent être retenus jusqu'à la trame suivante).</summary>
     public byte[] Process(ReadOnlySpan<byte> data)
     {
+        _now = _time.GetUtcNow();
         var output = new List<byte>(data.Length + 16);
-        foreach (var b in data) Feed(b, output);
+        output.AddRange(ExpireCore());
+        var i = 0;
+        while (i < data.Length)
+        {
+            if (_state != State.Ground)
+            {
+                Feed(data[i++], output);
+                continue;
+            }
+            // Au repos, le texte ordinaire est copié en bloc jusqu'au prochain ESC.
+            var rest = data[i..];
+            var escape = rest.IndexOf(Escape);
+            var chunk = escape < 0 ? rest : rest[..escape];
+            if (chunk.Length > 0)
+            {
+                output.AddRange(chunk);
+                TrackUtf8(chunk);
+                i += chunk.Length;
+            }
+            if (escape >= 0) Feed(data[i++], output);
+        }
         return [.. output];
+    }
+
+    // Caractère UTF-8 resté ouvert à la fin d'un bloc : on cherche son octet de tête parmi les 4 derniers.
+    private void TrackUtf8(ReadOnlySpan<byte> chunk)
+    {
+        var before = _utf8;
+        for (var back = 1; back <= Math.Min(4, chunk.Length); back++)
+        {
+            var b = chunk[^back];
+            if ((b & 0xC0) == 0x80) continue;
+            var need = b >= 0xF0 ? 3 : b >= 0xE0 ? 2 : b >= 0xC0 ? 1 : 0;
+            _utf8 = Math.Max(0, need - (back - 1));
+            if (_utf8 > 0 && before == 0) _unsafeSince = _now;
+            return;
+        }
+        _utf8 = chunk.Length <= 4 ? Math.Max(0, _utf8 - chunk.Length) : 0; // que des octets de continuation : ils achèvent le caractère précédent
     }
 
     private void Release(List<byte> output)
@@ -67,6 +151,7 @@ public sealed class PanelOutputFilter
             case State.Ground:
                 if (b == Escape)
                 {
+                    if (_utf8 == 0) _unsafeSince = _now;
                     _utf8 = 0; // un caractère UTF-8 interrompu par une séquence ne bloque pas le panneau
                     _held.Clear();
                     _held.Add(b);
@@ -74,8 +159,7 @@ public sealed class PanelOutputFilter
                     return;
                 }
                 output.Add(b);
-                if ((b & 0xC0) == 0x80) _utf8 = Math.Max(0, _utf8 - 1);
-                else _utf8 = b >= 0xF0 ? 3 : b >= 0xE0 ? 2 : b >= 0xC0 ? 1 : 0;
+                TrackUtf8([b]);
                 return;
 
             case State.Esc:
@@ -85,17 +169,27 @@ public sealed class PanelOutputFilter
                         _held.Add(b);
                         _params.Clear();
                         _intermediates.Clear();
-                        _withhold = true;
+                        _withhold = _held.Count == 2; // ESC déjà transmis (contrôle intercalé) : plus candidate à la réécriture
                         _state = State.Csi;
                         return;
-                    case (byte)']' or (byte)'P' or (byte)'X' or (byte)'^' or (byte)'_': // OSC, DCS, SOS, PM, APC : chaîne jusqu'à BEL ou ST
+                    case (byte)']' or (byte)'P' or (byte)'X' or (byte)'^' or (byte)'_': // OSC, DCS, SOS, PM, APC : chaîne jusqu'à ST (ou BEL pour OSC)
                         Release(output);
                         output.Add(b);
+                        _stringIsOsc = b == ']';
                         _state = State.Str;
                         return;
                     case Escape: // l'ESC précédent était seul
                         Release(output);
                         _held.Add(b);
+                        return;
+                    case Cancel or Substitute: // annulent la séquence
+                        Release(output);
+                        output.Add(b);
+                        _state = State.Ground;
+                        return;
+                    case < 0x20: // autre contrôle : exécuté sans clore la séquence
+                        Release(output);
+                        output.Add(b);
                         return;
                     case >= 0x20 and <= 0x2F:
                         Release(output);
@@ -103,14 +197,18 @@ public sealed class PanelOutputFilter
                         _state = State.EscInter;
                         return;
                     case >= 0x30 and <= 0x7E:
-                        if (b == '7') _cursorSaved = true;
+                        if (b == '7' && !_cursorSaved)
+                        {
+                            _cursorSaved = true;
+                            _savedSince = _now;
+                        }
                         else if (b == '8') _cursorSaved = false;
                         else if (b == 'c') HardReset();
                         Release(output);
                         output.Add(b);
                         _state = State.Ground;
                         return;
-                    default: // contrôle au milieu d'une séquence : elle est abandonnée
+                    default: // DEL ou octet hors séquence : la séquence est abandonnée
                         Release(output);
                         _state = State.Ground;
                         Feed(b, output);
@@ -118,8 +216,15 @@ public sealed class PanelOutputFilter
                 }
 
             case State.EscInter:
+                if (b == Escape)
+                {
+                    _held.Clear();
+                    _held.Add(b);
+                    _state = State.Esc;
+                    return;
+                }
                 output.Add(b);
-                if (b is < 0x20 or > 0x2F) _state = State.Ground;
+                if (b is Cancel or Substitute or > 0x2F) _state = State.Ground; // octet final, ou séquence annulée ; un autre contrôle ne la clôt pas
                 return;
 
             case State.Str:
@@ -131,11 +236,18 @@ public sealed class PanelOutputFilter
                     return;
                 }
                 output.Add(b);
-                if (b == 0x07) _state = State.Ground;
+                if (b is Cancel or Substitute || b == Bell && _stringIsOsc) _state = State.Ground;
                 return;
 
             case State.StrEsc:
                 if (b == '\\')
+                {
+                    Release(output);
+                    output.Add(b);
+                    _state = State.Ground;
+                    return;
+                }
+                if (b is Cancel or Substitute)
                 {
                     Release(output);
                     output.Add(b);
@@ -180,6 +292,11 @@ public sealed class PanelOutputFilter
                 _held.Add(b);
                 _state = State.Esc;
                 return;
+            case Cancel or Substitute: // annulent la séquence
+                Release(output);
+                output.Add(b);
+                _state = State.Ground;
+                return;
             default: // contrôle (retour chariot…) ou octet hors séquence : transmis, la séquence continue
                 _withhold = false;
                 Release(output);
@@ -205,12 +322,14 @@ public sealed class PanelOutputFilter
                         _held.Clear();
                         output.AddRange(Encoding.ASCII.GetBytes(margins));
                         rewritten = true;
+                        MarginLost = false; // la marge est posée, bornée aux lignes du programme
                     }
                     break;
                 case 'J' when parameters.TrimStart('?') is "" or "0" or "2" or "3":
                     RedrawRequested = true;
                     break;
                 case 's' when parameters.Length == 0:
+                    if (!_cursorSaved) _savedSince = _now;
                     _cursorSaved = true;
                     break;
                 case 'u' when parameters.Length == 0:
@@ -221,10 +340,11 @@ public sealed class PanelOutputFilter
                         switch (part)
                         {
                             case "2026":
+                                if (final == 'h' && !_synchronized) _synchronizedSince = _now;
                                 _synchronized = final == 'h';
                                 break;
                             case "1049" or "1047" or "47":
-                                RedrawRequested = true;
+                                RedrawRequested = MarginLost = true; // chaque tampon d'écran a sa marge (iTerm2, Windows Terminal)
                                 break;
                         }
                     break;

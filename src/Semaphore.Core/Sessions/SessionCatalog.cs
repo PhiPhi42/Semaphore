@@ -17,6 +17,10 @@ public sealed class SessionCatalog
     private readonly SemOptions _options;
     private readonly JobStateReader? _jobs;
 
+    // Le tableau de bord et le panneau d'attache (fil de fond, qui peut survivre un instant à l'attache) lisent le catalogue ; AgentsClient et
+    // TranscriptCache ne sont pas faits pour des lectures simultanées : les lectures sont sérialisées.
+    private readonly object _gate = new();
+
     public SessionCatalog(
         SessionFileReader files, AgentsClient agents, ISessionBackend backend, IProcessTable processes,
         TranscriptLocator locator, TranscriptCache cache, SubagentReader subagents, SemOptions options,
@@ -37,7 +41,21 @@ public sealed class SessionCatalog
     public string? Warning => _agents.LastError;
 
     /// <summary>Toutes les sessions, avec transcriptions et état fourni par <c>claude agents</c>.</summary>
-    public IReadOnlyList<SessionView> Load()
+    public IReadOnlyList<SessionView> Load() => LoadWhere(null);
+
+    /// <summary>
+    /// Comme <see cref="Load"/>, limité aux sessions hébergées dans ces fenêtres (<see cref="SessionView.TmuxTarget"/>) : seules celles-là sont complétées
+    /// (transcription, agents), ce qui évite de relire toutes les transcriptions pour un panneau qui n'en montre que quelques-unes.
+    /// </summary>
+    public IReadOnlyList<SessionView> LoadForTargets(IReadOnlyCollection<string> targets) =>
+        LoadWhere(v => v.TmuxTarget is { } t && targets.Contains(t));
+
+    private IReadOnlyList<SessionView> LoadWhere(Func<SessionView, bool>? keep)
+    {
+        lock (_gate) return LoadLocked(keep);
+    }
+
+    private IReadOnlyList<SessionView> LoadLocked(Func<SessionView, bool>? keep)
     {
         var agents = new Dictionary<string, AgentEntry>(StringComparer.OrdinalIgnoreCase);
         foreach (var agent in _agents.List(includeAll: true)) agents[agent.SessionId] = agent; // doublon : le dernier gagne
@@ -48,14 +66,16 @@ public sealed class SessionCatalog
         var agentIds = new HashSet<string>(agents.Values.Select(a => a.Id), StringComparer.OrdinalIgnoreCase);
 
         return LoadCore(agents)
-            .Where(v => !(known && IsSpare(v, agents, agentIds)))
+            .Where(v => !(known && IsSpare(v, agents, agentIds)) && (keep is null || keep(v)))
             .Select(v => Enrich(v, agents.GetValueOrDefault(v.SessionId)))
             .ToList();
     }
 
     /// <summary>Session vivante (fichier de session présent) affichée dans cette fenêtre tmux, ou null. Résolution légère.</summary>
-    public SessionView? FindReadyInWindow(string windowTarget) =>
-        LoadCore(new Dictionary<string, AgentEntry>()).FirstOrDefault(v => v.Alive && v.TmuxTarget == windowTarget);
+    public SessionView? FindReadyInWindow(string windowTarget)
+    {
+        lock (_gate) return LoadCore(new Dictionary<string, AgentEntry>()).FirstOrDefault(v => v.Alive && v.TmuxTarget == windowTarget);
+    }
 
     private static bool IsSpare(SessionView v, IReadOnlyDictionary<string, AgentEntry> agents, HashSet<string> agentIds) =>
         v.IsBackground && !agents.ContainsKey(v.SessionId) && (v.JobId == null || !agentIds.Contains(v.JobId));
@@ -67,10 +87,15 @@ public sealed class SessionCatalog
     /// </summary>
     public SessionView Find(string key)
     {
+        lock (_gate) return FindLocked(key);
+    }
+
+    private SessionView FindLocked(string key)
+    {
         var lite = LoadCore(new Dictionary<string, AgentEntry>());
         if (SessionResolver.TryResolve(lite, key) is { } found) return found;
 
-        var all = Load(); // la clé peut désigner une session connue seulement de claude agents
+        var all = LoadLocked(null); // la clé peut désigner une session connue seulement de claude agents
         return SessionResolver.Resolve(all, key);
     }
 
@@ -80,7 +105,12 @@ public sealed class SessionCatalog
     /// </summary>
     public SessionView FindDetailed(string key, bool agentState = true)
     {
-        var session = Find(key);
+        lock (_gate) return FindDetailedLocked(key, agentState);
+    }
+
+    private SessionView FindDetailedLocked(string key, bool agentState)
+    {
+        var session = FindLocked(key);
         var agent = agentState
             ? _agents.List().FirstOrDefault(a => a.SessionId.Equals(session.SessionId, StringComparison.OrdinalIgnoreCase))
             : null;

@@ -19,9 +19,11 @@ public interface IAttachPanel
     bool Enabled { get; set; }
 
     /// <summary>
-    /// Rassemble les informations à afficher. Peut être lent (<c>claude agents</c>, transcriptions) : appelé sur un fil de fond, jamais sur le fil de sortie.
+    /// Rassemble les informations à afficher pour la session <paramref name="target"/> et ses voisines (celles des onglets) : rien d'autre n'est montré, rien d'autre
+    /// ne doit être lu. Peut être lent (<c>claude agents</c>, transcriptions) : appelé sur un fil de fond, jamais sur le fil de sortie, et jamais deux fois en même temps.
     /// </summary>
-    AttachPanelInfo Collect(IReadOnlyList<HostedSession> sessions);
+    /// <param name="cancellation">Annulé quand l'attache se termine : une collecte qui n'a pas commencé ne doit pas l'être.</param>
+    AttachPanelInfo Collect(IReadOnlyList<HostedSession> sessions, string target, CancellationToken cancellation);
 
     /// <summary>
     /// Les deux lignes du panneau, avec leurs séquences SGR (couleurs), sans retour à la ligne ni positionnement du curseur.

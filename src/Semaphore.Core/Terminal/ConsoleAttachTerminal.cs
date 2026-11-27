@@ -31,23 +31,36 @@ public sealed class ConsoleAttachTerminal : IAttachTerminal
 
     public IDisposable EnterRawMode()
     {
-        if (OperatingSystem.IsWindows()) return WindowsConsole.EnterRaw();
-        var raw = UnixTerminal.EnterRaw();
-        // Tué par SIGTERM (kill, fermeture de session) : le terminal du shell ne doit pas rester en mode brut ni en écran alternatif.
-        // La remise en état est idempotente ; l'action par défaut (terminer) a lieu ensuite.
-        var termination = PosixSignalRegistration.Create(PosixSignal.SIGTERM, _ =>
+        var raw = OperatingSystem.IsWindows() ? WindowsConsole.EnterRaw() : UnixTerminal.EnterRaw();
+
+        // Tué par SIGTERM (kill, fermeture de session) ou par une exception non gérée : le terminal du shell ne doit pas rester en mode brut, en écran
+        // alternatif ni avec la marge de défilement du panneau d'attache. La remise en état est idempotente ; l'action par défaut (terminer) a lieu ensuite.
+        void Restore()
         {
-            AlternateScreen = false;
+            try
+            {
+                Write("\u001b[r"u8);
+                AlternateScreen = false;
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+            {
+                // la sortie est déjà fermée
+            }
             raw.Dispose();
-        });
-        return new RawModeScope(raw, termination);
+        }
+
+        UnhandledExceptionEventHandler crash = (_, _) => Restore();
+        AppDomain.CurrentDomain.UnhandledException += crash;
+        var termination = OperatingSystem.IsWindows() ? null : PosixSignalRegistration.Create(PosixSignal.SIGTERM, _ => Restore());
+        return new RawModeScope(raw, termination, () => AppDomain.CurrentDomain.UnhandledException -= crash);
     }
 
-    private sealed class RawModeScope(IDisposable raw, IDisposable signal) : IDisposable
+    private sealed class RawModeScope(IDisposable raw, IDisposable? signal, Action unsubscribe) : IDisposable
     {
         public void Dispose()
         {
-            signal.Dispose();
+            unsubscribe();
+            signal?.Dispose();
             raw.Dispose();
         }
     }
