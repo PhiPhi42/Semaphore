@@ -3,6 +3,16 @@
 Toutes les évolutions notables de Sémaphore sont consignées ici.
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement [SemVer](https://semver.org/lang/fr/).
 
+## [0.10.1] - 2026-11-27
+
+### Ajouté
+- **Quitter vraiment** (backend natif) : en quittant par `q`, `Q` ou `Ctrl+b d`, si l'hôte a des sessions, sem demande « Quitter sem : ⏎/g garder les N sessions en arrière-plan (dont celles au travail) · t tout arrêter · Échap annuler » (défaut : garder). Garder : message « sem quitté — N sessions continuent en arrière-plan (sem host stop pour tout arrêter) ». Tout arrêter : arrêt propre de l'hôte et de ses sessions, en attendant la fin réelle du processus de l'hôte (15 s au plus) ; les conversations restent reprenables (`sem go`, `claude --resume`). Échap : retour au tableau de bord, ou à la session pour `Ctrl+b d` (la question est posée avant de quitter l'écran alternatif). Sans session, rien n'est demandé ; sous tmux, rien n'est demandé non plus.
+- **`sem host stop`** (alias visible `sem stop`) : arrête l'hôte natif et ses sessions, avec confirmation s'il en reste (`--yes` pour la passer ; sans terminal, `--yes` est exigé) ; « Aucun hôte en cours. » sinon. À faire avant `dotnet tool update` : sous Windows, le processus de l'hôte garde ouverts les fichiers de l'outil (`.dotnet\tools\.store\semaphore.tool\<version>`) et la mise à jour échoue avec « Access to the path … is denied ». Voir le README.
+- Le tableau de bord signale un hôte encore actif lancé par une autre version de sem (« hôte 0.8.0 encore actif (sem 0.10.1) : sem host stop pour passer à la nouvelle version »).
+
+### Modifié
+- `NativeSessionBackend` implémente `IHostLifecycle` (`Status` : version, pid, sessions en vie ; `Stop` : arrêt et attente de la fin du processus, délai borné). `AttachClient` peut laisser l'écran alternatif à l'appelant à `Ctrl+b d` (`leaveAlternateScreenOnQuit`) : le backend natif le fait pour poser la question avant de rendre son écran au shell.
+
 ## [0.10.0] - 2026-11-27
 
 ### Ajouté

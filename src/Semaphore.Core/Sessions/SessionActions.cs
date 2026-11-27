@@ -254,6 +254,9 @@ public sealed class SessionActions
     /// </summary>
     public AttachResult? TakeAttachResult() => (_backend as IAttachingBackend)?.TakeLastAttach();
 
+    /// <summary>Cycle de vie de l'hôte (backend natif) ; null sous tmux, où quitter ne demande rien.</summary>
+    public IHostLifecycle? HostLifecycle => _backend as IHostLifecycle;
+
     /// <summary>À l'entrée dans le tableau de bord : écran alternatif (backend natif), pour que le shell retrouve son écran à la sortie.</summary>
     public void EnterAlternateScreen() => (_backend as IAttachingBackend)?.EnterAlternateScreen();
 

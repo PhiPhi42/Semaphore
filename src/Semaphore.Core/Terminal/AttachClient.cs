@@ -85,6 +85,7 @@ public sealed class AttachClient
     private readonly TimeSpan _panelRefresh;
     private readonly TimeProvider? _time;
     private readonly TimeSpan _silenceBeforeRedraw;
+    private readonly bool _leaveAlternateScreenOnQuit;
     private volatile AttachPanelInfo? _lastInfo; // dernières informations collectées : le panneau d'une nouvelle attache (n/p, 1-9) ne repart pas de rien
 
     // Dernière taille demandée par ce client pour chaque session (Attach, Resize) : la liste de l'hôte peut être périmée (autre terminal, demande en vol),
@@ -99,11 +100,13 @@ public sealed class AttachClient
     /// <param name="panel">Panneau d'information en bas du terminal ; sans lui, la session occupe tout le terminal.</param>
     /// <param name="panelRefresh">Période de rafraîchissement du panneau (2 s par défaut) ; <see cref="Timeout.InfiniteTimeSpan"/> : pas de rafraîchissement (tests).</param>
     /// <param name="time">Horloge des délais de garde du panneau (tests).</param>
+    /// <param name="leaveAlternateScreenOnQuit">Ctrl+b d quitte l'écran alternatif (défaut) ; sinon l'appelant le fait (après la question « tout arrêter ? »).</param>
     /// <param name="silenceBeforeRedraw">Silence de la session après l'attache au bout duquel un redessin est forcé si l'attache n'en a pas provoqué (300 ms par défaut) ;
     /// <see cref="Timeout.InfiniteTimeSpan"/> : jamais (tests).</param>
     public AttachClient(IAttachTerminal terminal, Func<IHostChannel> open, Func<IReadOnlyList<HostedSession>> list, IAttachPanel? panel = null,
-        TimeSpan? panelRefresh = null, TimeProvider? time = null, TimeSpan? silenceBeforeRedraw = null)
+        TimeSpan? panelRefresh = null, TimeProvider? time = null, TimeSpan? silenceBeforeRedraw = null, bool leaveAlternateScreenOnQuit = true)
     {
+        _leaveAlternateScreenOnQuit = leaveAlternateScreenOnQuit;
         _silenceBeforeRedraw = silenceBeforeRedraw ?? DefaultSilence;
         _time = time;
         _terminal = terminal;
@@ -134,7 +137,7 @@ public sealed class AttachClient
         {
             // Sortie définitive de sem (Ctrl+b d), ou échec de l'attache qui nous a fait entrer : écran du shell. Sinon (retour au tableau de bord,
             // fin de session) on reste en écran alternatif : le tableau de bord s'y affiche et c'est lui qui le quittera.
-            if (result is { QuitRequested: true } || (result is null && enteredHere)) _terminal.AlternateScreen = false;
+            if (result is { QuitRequested: true } && _leaveAlternateScreenOnQuit || (result is null && enteredHere)) _terminal.AlternateScreen = false;
         }
     }
 

@@ -15,14 +15,46 @@ public interface IAttachingBackend
     void LeaveAlternateScreen();
 }
 
+/// <summary>État de l'hôte de sessions en cours : version de sem qui l'a lancé, pid et nombre de sessions en vie (hors tableau de bord et sessions terminées).</summary>
+public sealed record HostStatus(string Version, int Pid, int Sessions);
+
+public enum HostStopResult
+{
+    /// <summary>Aucun hôte ne répondait : rien à arrêter.</summary>
+    NoHost,
+
+    /// <summary>L'hôte et ses sessions sont arrêtés (le processus de l'hôte est terminé).</summary>
+    Stopped,
+
+    /// <summary>L'hôte ne s'est pas arrêté dans le délai.</summary>
+    Timeout
+}
+
+/// <summary>Cycle de vie de l'hôte de sessions (backend natif) : savoir s'il tourne, et l'arrêter proprement avec ses sessions.</summary>
+public interface IHostLifecycle
+{
+    /// <summary>État de l'hôte, ou null s'il n'y en a pas (ne démarre jamais l'hôte).</summary>
+    /// <exception cref="SemException">L'hôte refuse la demande (version de protocole incompatible…).</exception>
+    HostStatus? Status();
+
+    /// <summary>
+    /// Arrête l'hôte et toutes ses sessions, et attend la fin réelle du processus de l'hôte (c'est ce qui libère les fichiers de l'outil, ex. pour
+    /// <c>dotnet tool update</c> sous Windows) pendant au plus <paramref name="timeout"/> (15 s par défaut).
+    /// </summary>
+    HostStopResult Stop(TimeSpan? timeout = null);
+}
+
 /// <summary>
 /// Backend natif : client de l'hôte de sessions (<c>sem host</c>), identique sous Windows, macOS et Linux. Les sessions y vivent dans
 /// des pseudo-terminaux ; une session terminée reste listée (<see cref="HostedSession.Exited"/>) jusqu'à sa fermeture.
 /// <see cref="Go"/> attache le terminal courant à la session (<see cref="AttachClient"/>) et ne rend la main qu'à la fin de l'attache ;
 /// l'issue (détachement, retour au tableau de bord, session terminée…) se lit par <see cref="TakeLastAttach"/>.
 /// </summary>
-public sealed class NativeSessionBackend : ISessionBackend, IAttachingBackend
+public sealed class NativeSessionBackend : ISessionBackend, IAttachingBackend, IHostLifecycle
 {
+    private static readonly TimeSpan DefaultStopTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan StopPoll = TimeSpan.FromMilliseconds(50);
+
     private readonly HostClient _client;
     private readonly IAttachTerminal? _terminal;
     private readonly IAttachPanel? _panel;
@@ -106,7 +138,8 @@ public sealed class NativeSessionBackend : ISessionBackend, IAttachingBackend
     public void Go(string target)
     {
         var terminal = _terminal ?? throw new SemException("L'attache à une session demande un terminal interactif.");
-        _lastAttach = new AttachClient(terminal, () => _client.Open(autoStart: false), List, _panel).Run(target);
+        // Ctrl+b d : l'écran alternatif n'est pas quitté ici, l'appelant pose d'abord la question « tout arrêter ? » (ou revient à la session) puis le quitte.
+        _lastAttach = new AttachClient(terminal, () => _client.Open(autoStart: false), List, _panel, leaveAlternateScreenOnQuit: false).Run(target);
     }
 
     /// <summary>Quitter sem : les sessions continuent dans l'hôte. Sans attache en cours, simple demande de sortie.</summary>
@@ -134,8 +167,50 @@ public sealed class NativeSessionBackend : ISessionBackend, IAttachingBackend
     {
     }
 
-    /// <summary>Arrête l'hôte et toutes ses sessions (maintenance, tests).</summary>
+    /// <summary>Arrête l'hôte et toutes ses sessions (maintenance, tests) sans attendre.</summary>
     public void ShutdownHost() => _ = _client.TryCall(new HostRequest { Op = HostOps.Shutdown });
+
+    public HostStatus? Status()
+    {
+        var ping = _client.TryCall(new HostRequest { Op = HostOps.Ping });
+        if (ping is null) return null;
+        if (!ping.Ok) throw new SemException(ping.Error ?? "L'hôte de sessions a refusé la demande.");
+        var sessions = List().Count(s => !s.IsDashboard() && !s.Exited);
+        return new HostStatus(ping.HostVersion ?? "?", ping.HostPid ?? 0, sessions);
+    }
+
+    public HostStopResult Stop(TimeSpan? timeout = null)
+    {
+        var ping = _client.TryCall(new HostRequest { Op = HostOps.Ping });
+        if (ping is null) return HostStopResult.NoHost;
+        var pid = ping.HostPid ?? 0;
+        var response = _client.TryCall(new HostRequest { Op = HostOps.Shutdown });
+        if (response is { Ok: false }) throw new SemException(response.Error ?? "L'hôte de sessions a refusé l'arrêt.");
+
+        var deadline = DateTime.UtcNow + (timeout ?? DefaultStopTimeout);
+        while (true)
+        {
+            if (!HostClient.CanConnect(_client.SocketPath) && !IsAlive(pid)) return HostStopResult.Stopped;
+            if (DateTime.UtcNow >= deadline) return HostStopResult.Timeout;
+            Thread.Sleep(StopPoll);
+        }
+    }
+
+    // Le processus de l'hôte a-t-il réellement disparu ? (la socket fermée ne suffit pas : le processus peut encore tenir les fichiers de l'outil.)
+    // Un hôte dans le processus courant (tests) n'est pas observable ainsi.
+    private static bool IsAlive(int pid)
+    {
+        if (pid <= 0 || pid == Environment.ProcessId) return false;
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            return !process.HasExited;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return false; // disparu
+        }
+    }
 
     // L'hôte ne doit pas imposer son propre environnement (variables d'un terminal ancien) : chaque session reçoit celui du client.
     private static Dictionary<string, string> CurrentEnvironment()

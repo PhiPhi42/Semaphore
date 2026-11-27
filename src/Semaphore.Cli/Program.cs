@@ -75,6 +75,7 @@ app.Configure(config =>
     config.SetHelpProvider(new SemHelpProvider(config.Settings));
     config.AddCommand<DashboardCommand>("dashboard").IsHidden().WithDescription("Tableau de bord (usage interne : fenêtre 0 de tmux, ou terminal courant en backend natif).");
     config.AddCommand<HostCommand>("host").IsHidden().WithDescription("Hôte de sessions natif (usage interne : démarré à la demande).");
+    config.AddCommand<StopCommand>("stop").WithDescription("Arrête l'hôte de sessions natif et ses sessions (= sem host stop ; à faire avant dotnet tool update).");
     config.AddCommand<BackendCommand>("backend").WithDescription("Affiche ou choisit l'hébergement des sessions (tmux ou native).");
     config.AddCommand<StatusLineCommand>("statusline").WithDescription("Ligne d'état de Claude Code : enregistre les limites du forfait (--install : bloc à ajouter à settings.json).");
     config.AddCommand<LsCommand>("ls").WithDescription("Liste les sessions Claude Code.");

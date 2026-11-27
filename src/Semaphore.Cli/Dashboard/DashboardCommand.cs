@@ -43,6 +43,8 @@ public sealed class DashboardCommand : Command<DashboardSettings>
     private IReadOnlyList<SessionView> _sessions = [];
     private UsageReport? _usageReport;
     private string? _refreshError;
+    private string? _hostNotice;  // hôte d'une autre version encore actif (backend natif)
+    private string? _exitMessage; // message affiché dans le shell après la sortie
     private int _version;
     private DateTimeOffset _usageAt = DateTimeOffset.MinValue;
     private string? _selectedId;
@@ -130,6 +132,7 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         _actions.RefreshTmuxChrome(); // noms de fenêtres + barre d'état dès le lancement
         _returnShortcut = _actions.ReturnShortcut();
         _actions.EnterAlternateScreen(); // backend natif : le shell retrouvera son écran à la sortie de sem
+        _hostNotice = HostVersionNotice();
         AnsiConsole.Status().Start("Lecture des sessions…", _ => Reload(force: true));
         // Un échec du premier chargement n'empêche pas d'ouvrir le tableau : l'erreur est affichée.
         Console.CursorVisible = false;
@@ -140,7 +143,12 @@ public sealed class DashboardCommand : Command<DashboardSettings>
                 AnsiConsole.Clear();
                 var key = RunLive(cancellationToken);
                 Console.CursorVisible = true;
-                if (key == Key.Quit) break;
+                if (key == Key.Quit)
+                {
+                    if (ConfirmQuit(clearScreen: false)) break;
+                    Console.CursorVisible = false; // Échap : retour au tableau de bord
+                    continue;
+                }
                 if (HandleAction(key)) break;
                 Console.CursorVisible = false;
             }
@@ -153,7 +161,104 @@ public sealed class DashboardCommand : Command<DashboardSettings>
             _usage.Flush();
             _actions.LeaveAlternateScreen(); // sortie définitive : le shell retrouve son écran (backend natif)
         }
+        PrintExitMessage();
         return 0;
+    }
+
+    // ---- sortie de sem (backend natif) ---------------------------------------------------------------------------
+
+    /// <summary>
+    /// Quitter sem avec le backend natif : si l'hôte a des sessions, demande de les garder en arrière-plan (défaut), de tout arrêter ou d'annuler. Vrai si sem doit
+    /// quitter ; faux si l'utilisateur a annulé. Sans session, ou sous tmux, rien n'est demandé.
+    /// </summary>
+    public bool ConfirmQuit(bool clearScreen)
+    {
+        _exitMessage = null;
+        if (_actions.HostLifecycle is not { } host) return true;
+        HostStatus? status;
+        try
+        {
+            status = host.Status();
+        }
+        catch (SemException)
+        {
+            return true; // hôte injoignable : rien à garder ni à arrêter
+        }
+        if (status is null || status.Sessions == 0) return true;
+
+        if (clearScreen) AnsiConsole.Clear();
+        var choice = ExitPrompt.Ask(status.Sessions, CountWorking(), () => Console.ReadKey(intercept: true), AnsiConsole.MarkupLine);
+        if (choice == ExitChoice.Cancel) return false;
+        HostStopResult? stop = null;
+        if (choice == ExitChoice.StopAll)
+        {
+            AnsiConsole.MarkupLine("[grey]Arrêt de l'hôte et des sessions…[/]");
+            try
+            {
+                stop = host.Stop();
+            }
+            catch (SemException ex)
+            {
+                _exitMessage = $"sem quitté — l'arrêt de l'hôte a échoué : {ex.Message}";
+                return true;
+            }
+        }
+        _exitMessage = ExitPrompt.Message(choice, status.Sessions, stop);
+        return true;
+    }
+
+    /// <summary>Message de fin (sessions gardées, hôte arrêté), à écrire une fois l'écran du shell rétabli.</summary>
+    public void PrintExitMessage()
+    {
+        if (_exitMessage is not { Length: > 0 } message) return;
+        AnsiConsole.MarkupLine($"[yellow]{Markup.Escape(message)}[/]");
+        _exitMessage = null;
+    }
+
+    /// <summary>Annulation de la question depuis une session : on se rattache à celle qu'on quittait. Faux si on ne le peut pas (retour au tableau de bord).</summary>
+    public bool ReturnToSession(string target)
+    {
+        if (string.IsNullOrEmpty(target)) return false;
+        try
+        {
+            _actions.GoToWindow(target);
+            return true;
+        }
+        catch (SemException)
+        {
+            return false;
+        }
+    }
+
+    // Sessions qui travaillent (en cours ou en attente d'une réponse) : d'après le dernier chargement du tableau de bord, sinon une lecture.
+    private int CountWorking()
+    {
+        IReadOnlyList<SessionView> sessions;
+        lock (_lock) sessions = _sessions;
+        if (sessions.Count == 0)
+        {
+            try
+            {
+                sessions = _catalog.Load();
+            }
+            catch (Exception ex) when (ex is SemException or IOException)
+            {
+                return 0; // indication facultative
+            }
+        }
+        return sessions.Count(s => s.InTmux && s.State is SessionState.Running or SessionState.WaitingInput);
+    }
+
+    private string? HostVersionNotice()
+    {
+        try
+        {
+            return ExitPrompt.VersionNotice(_actions.HostLifecycle?.Status(), AppInfo.Version);
+        }
+        catch (SemException)
+        {
+            return null;
+        }
     }
 
     // ---- boucle Live ---------------------------------------------------------------------------------------------
@@ -362,7 +467,7 @@ public sealed class DashboardCommand : Command<DashboardSettings>
         DashboardView view;
         lock (_lock)
         {
-            view = new DashboardView(_sessions, _usageReport, _selectedId, _refreshError, _catalog.Warning, _showAll, _density,
+            view = new DashboardView(_sessions, _usageReport, _selectedId, _refreshError, _catalog.Warning ?? _hostNotice, _showAll, _density,
                 _returnShortcut, _time.GetUtcNow(), _inner, _plan);
         }
         return _renderer2.Render(view, width, height);
@@ -394,7 +499,9 @@ public sealed class DashboardCommand : Command<DashboardSettings>
                 return false;
             }
             if (key == Key.QuitHard)
-                return AnsiConsole.Confirm("Quitter le tableau de bord ? (les sessions continuent de tourner ; « sem » le rouvre)", defaultValue: false);
+                return _actions.HostLifecycle is not null
+                    ? ConfirmQuit(clearScreen: false) // backend natif : garder ou arrêter l'hôte
+                    : AnsiConsole.Confirm("Quitter le tableau de bord ? (les sessions continuent de tourner ; « sem » le rouvre)", defaultValue: false);
 
             var session = Selected();
             if (key != Key.New && session is null)
@@ -473,9 +580,18 @@ public sealed class DashboardCommand : Command<DashboardSettings>
     /// <summary>Après un <c>Go</c> : issue d'une attache native (rien sous tmux). Vrai si sem doit se terminer (Ctrl+b d).</summary>
     private bool AfterAttach()
     {
-        if (_actions.TakeAttachResult() is not { } result) return false;
-        if (result.QuitRequested) return true;
-        if (result.Message is { } message) Pause($"[yellow]{Fmt.Safe(message)}[/]");
+        while (_actions.TakeAttachResult() is { } result)
+        {
+            if (result.QuitRequested)
+            {
+                // Ctrl+b d : la question « garder ou tout arrêter ? » est posée avant de quitter l'écran alternatif ; Échap ramène à la session.
+                if (ConfirmQuit(clearScreen: true)) return true;
+                if (!ReturnToSession(result.Target)) return false;
+                continue;
+            }
+            if (result.Message is { } message) Pause($"[yellow]{Fmt.Safe(message)}[/]");
+            return false;
+        }
         return false;
     }
 

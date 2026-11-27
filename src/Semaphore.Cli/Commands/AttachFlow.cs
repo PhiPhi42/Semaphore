@@ -14,8 +14,23 @@ public static class AttachFlow
 {
     public static int Continue(SessionActions actions, DashboardCommand dashboard, CancellationToken cancellation)
     {
-        if (actions.TakeAttachResult() is not { } result || result.QuitRequested) return 0;
-        if (result.Message is { } message) AnsiConsole.MarkupLine($"[yellow]{Markup.Escape(message)}[/]");
-        return dashboard.RunLocal(inner: false, cancellation);
+        while (actions.TakeAttachResult() is { } result)
+        {
+            if (result.QuitRequested)
+            {
+                // Ctrl+b d : avec des sessions en cours, on demande si on garde l'hôte ou si on arrête tout (écran alternatif encore actif) ; Échap : retour à la session.
+                if (dashboard.ConfirmQuit(clearScreen: true))
+                {
+                    actions.LeaveAlternateScreen();
+                    dashboard.PrintExitMessage();
+                    return 0;
+                }
+                if (!dashboard.ReturnToSession(result.Target)) return dashboard.RunLocal(inner: false, cancellation);
+                continue;
+            }
+            if (result.Message is { } message) AnsiConsole.MarkupLine($"[yellow]{Markup.Escape(message)}[/]");
+            return dashboard.RunLocal(inner: false, cancellation);
+        }
+        return 0;
     }
 }
