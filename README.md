@@ -93,6 +93,9 @@ Les sessions déjà ouvertes dans l'un des deux backends y restent. Avec le back
 - Les sessions survivent à la fermeture du terminal ; un redémarrage de la machine les arrête.
 - Remote Control (`remoteControlAtStartup`) s'applique aussi aux sessions hébergées par le backend natif (vérifié sous macOS).
 - Les envois (`send`, `compact`, `clear`) et `close` écrivent directement dans le pseudo-terminal de la session.
+- Le préfixe `Ctrl+b` fonctionne aussi quand Claude Code active le protocole clavier kitty ou `modifyOtherKeys` (iTerm2, Windows Terminal récents).
+- L'hôte écoute sur `~/.cache/semaphore/host.sock` (dossier privé 0700, vérifié avant chaque connexion). Si ce chemin est trop long pour un socket, il est placé dans `$XDG_RUNTIME_DIR` s'il existe, sinon dans `/tmp/sem-<uid>/` (Windows : dossier temporaire de l'utilisateur).
+- Si le terminal ne suit plus (fenêtre figée, `Ctrl+s`), sem s'en détache avec un message au lieu de ralentir la session ; `sem go` la rouvre.
 
 ## Usage du forfait (facultatif)
 
