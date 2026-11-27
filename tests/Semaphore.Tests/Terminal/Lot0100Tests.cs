@@ -129,6 +129,34 @@ public class Lot0100Tests
     }
 
     [Fact]
+    public void U_sur_un_panneau_masque_alors_que_le_mode_usage_est_deja_voulu_l_affiche_en_mode_usage()
+    {
+        var rig = new SurfaceRig(usage: true);
+        Assert.Equal(30, rig.Surface.Toggle(100, 30)); // masqué, mode usage toujours voulu
+
+        var pty = rig.Surface.ToggleUsage(100, 30);
+
+        Assert.Equal(22, pty); // affiché en mode usage, pas basculé vers le mode normal
+        Assert.True(rig.Panel.Enabled);
+        Assert.True(rig.Panel.UsageMode);
+        Assert.True(rig.Surface.UsageActive);
+    }
+
+    [Fact]
+    public void Le_dernier_usage_connu_est_garde_quand_une_collecte_n_en_renvoie_pas()
+    {
+        var rig = new SurfaceRig(usage: true);
+        var panel = rig.Panel;
+        rig.Surface.SetInfo(new AttachPanelInfo(Sessions, [], null, Report()));
+        Assert.True(panel.Rendered.Last().HasUsage);
+
+        rig.Surface.SetInfo(new AttachPanelInfo(Sessions, [], null)); // hors mode usage ou collecte sans rapport
+        rig.Surface.Resize(100, 40);
+
+        Assert.True(panel.Rendered.Last().HasUsage); // plus de « aucune donnée » après un changement de taille ou de mode
+    }
+
+    [Fact]
     public void Ctrl_b_s_masque_aussi_le_mode_usage_et_le_reaffiche_dans_le_meme_mode()
     {
         var rig = new SurfaceRig(usage: true);
@@ -171,6 +199,52 @@ public class Lot0100Tests
 
         channel.Event(HostEvent.Closed);
         _ = run.Result;
+    }
+
+    [Fact]
+    public void Un_terminal_trop_bas_pour_le_mode_usage_ne_change_pas_la_taille_du_pseudo_terminal()
+    {
+        var terminal = new FakeTerminal { CurrentSize = (100, 25) };
+        var channel = new FakeChannel();
+        var panel = new AttachPanelTests.FakePanel { Constant = true };
+        var client = new AttachClient(terminal, () => channel, () => Sessions, panel, Timeout.InfiniteTimeSpan, silenceBeforeRedraw: Timeout.InfiniteTimeSpan);
+        var run = new RunningAttach(client, "sem:1");
+        TextCollector.Eventually(() => channel.Requests.Count >= 3, "attache");
+
+        terminal.Type("\u0002u");
+        TextCollector.Eventually(() => panel.UsageMode, "mode usage mémorisé");
+        TextCollector.Eventually(() => terminal.Output.Contains("REFUSED", StringComparison.Ordinal), "indication dans la ligne de la session");
+        Thread.Sleep(100);
+        channel.Event(HostEvent.Closed);
+        _ = run.Result;
+
+        Assert.Equal(3, channel.Requests.Count); // aucun redimensionnement de plus : la taille ne change pas
+    }
+
+    [Fact]
+    public void Le_panneau_d_une_nouvelle_attache_repart_des_dernieres_informations_collectees()
+    {
+        var terminal = new FakeTerminal { CurrentSize = (100, 40) };
+        FakeChannel first = new(), second = new();
+        var channels = new Queue<FakeChannel>([first, second]);
+        var panel = new AttachPanelTests.FakePanel { Constant = true, UsageMode = true, CollectedUsage = Report() };
+        HostedSession[] sessions =
+        [
+            Sessions[0],
+            new() { Id = "s3", Target = "sem:3", Group = "sem", Position = 3, Title = "Gamma", Pid = 103 }
+        ];
+        var client = new AttachClient(terminal, () => channels.Dequeue(), () => sessions, panel, TimeSpan.FromMilliseconds(30),
+            silenceBeforeRedraw: Timeout.InfiniteTimeSpan);
+        var run = new RunningAttach(client, "sem:1");
+        TextCollector.Eventually(() => panel.Rendered.Any(r => r.HasUsage), "un rapport est collecté et affiché");
+
+        terminal.Type("\u0002n");
+        TextCollector.Eventually(() => second.Requests.Count >= 1, "attache à sem:3");
+        terminal.Type("\u0002d");
+        _ = run.Result;
+
+        var firstRenderOfSecond = panel.Rendered.First(r => r.Target == "sem:3");
+        Assert.True(firstRenderOfSecond.HasUsage, "le tout premier rendu de la nouvelle attache a déjà l'usage");
     }
 
     // ---- rendu des blocs ----
@@ -244,6 +318,26 @@ public class Lot0100Tests
     }
 
     [Fact]
+    public void Les_parts_des_modeles_et_des_agents_restent_coherentes_avec_une_ligne_autres_dans_la_hauteur()
+    {
+        var report = Report() with
+        {
+            Last7Days = new UsageWindow("7 j", new TokenCounts(1000, 0, 0, 0), new Dictionary<string, TokenCounts>
+            {
+                ["claude-a"] = new(400, 0, 0, 0), ["claude-b"] = new(300, 0, 0, 0), ["claude-c"] = new(150, 0, 0, 0), ["claude-d"] = new(100, 0, 0, 0), ["claude-e"] = new(50, 0, 0, 0)
+            })
+        };
+        var info = Info() with { Usage = report };
+
+        var lines = AttachPanel.Compose(info, "sem:1", 140, Now, usage: true, offscreen: Offscreen());
+        var blocks = string.Join("\n", lines.Skip(1).Take(5).Select(Plain));
+
+        Assert.Equal(AttachPanelLayout.UsageRows, lines.Count);
+        Assert.Contains("autres", blocks, StringComparison.Ordinal); // le reste regroupé : 40 + 30 + 15 + « autres » 15 = 100 %
+        Assert.Contains(" 15 %", blocks, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Sans_donnees_d_usage_les_blocs_disent_qu_il_n_y_a_rien_et_la_hauteur_reste_la_meme()
     {
         var lines = Usage(140, withData: false);
@@ -299,6 +393,68 @@ public class Lot0100Tests
             panel.Collect(Sessions, "sem:1", cancelled.Token, includeUsage: true);
         });
         Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public void Le_rendu_n_attend_jamais_un_calcul_d_usage_en_cours()
+    {
+        using var release = new ManualResetEventSlim(false);
+        using var entered = new ManualResetEventSlim(false);
+        var panel = new AttachPanel(_ => [], new RateLimitStore(null), new PreferencesStore(null), TimeProvider.System, usage: () =>
+        {
+            entered.Set();
+            release.Wait();
+            return Report();
+        }, offscreen: Offscreen());
+        var collecting = Task.Run(() => panel.Collect(Sessions, "sem:1", CancellationToken.None, includeUsage: true));
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "le calcul a commencé");
+
+        var rendering = Task.Run(() => panel.Render(Info(), "sem:1", 140, usage: true));
+        var finished = rendering.Wait(TimeSpan.FromSeconds(5));
+        release.Set();
+
+        Assert.True(finished, "le rendu (sous le verrou de la surface) ne doit jamais attendre le calcul de l'usage");
+        Assert.Equal(AttachPanelLayout.UsageRows, rendering.Result.Count);
+        Assert.NotNull(collecting.Result.Usage);
+    }
+
+    [Fact]
+    public void Un_echec_du_calcul_de_l_usage_compte_comme_une_tentative_et_ne_leve_pas()
+    {
+        var time = new FakeTime(Now);
+        var calls = 0;
+        var panel = new AttachPanel(_ => [], new RateLimitStore(null), new PreferencesStore(null), time, usage: () =>
+        {
+            calls++;
+            throw new InvalidOperationException("transcription illisible");
+        });
+
+        var first = panel.Collect(Sessions, "sem:1", CancellationToken.None, includeUsage: true);
+        time.Now += TimeSpan.FromSeconds(5);
+        panel.Collect(Sessions, "sem:1", CancellationToken.None, includeUsage: true);
+
+        Assert.Null(first.Usage);
+        Assert.Equal(1, calls); // pas de recalcul toutes les 2 s
+        time.Now += TimeSpan.FromSeconds(60);
+        panel.Collect(Sessions, "sem:1", CancellationToken.None, includeUsage: true);
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public void Une_collecte_hors_mode_usage_renvoie_le_dernier_rapport_connu_sans_calculer()
+    {
+        var calls = 0;
+        var panel = new AttachPanel(_ => [], new RateLimitStore(null), new PreferencesStore(null), TimeProvider.System, usage: () =>
+        {
+            calls++;
+            return Report();
+        });
+        var computed = panel.Collect(Sessions, "sem:1", CancellationToken.None, includeUsage: true);
+
+        var later = panel.Collect(Sessions, "sem:1", CancellationToken.None, includeUsage: false);
+
+        Assert.Equal(1, calls);
+        Assert.Same(computed.Usage, later.Usage);
     }
 
     [Fact]

@@ -85,6 +85,7 @@ public sealed class AttachClient
     private readonly TimeSpan _panelRefresh;
     private readonly TimeProvider? _time;
     private readonly TimeSpan _silenceBeforeRedraw;
+    private volatile AttachPanelInfo? _lastInfo; // dernières informations collectées : le panneau d'une nouvelle attache (n/p, 1-9) ne repart pas de rien
 
     // Dernière taille demandée par ce client pour chaque session (Attach, Resize) : la liste de l'hôte peut être périmée (autre terminal, demande en vol),
     // ce que ce client a lui-même demandé ne l'est pas.
@@ -147,7 +148,9 @@ public sealed class AttachClient
         {
             var (cols, rows) = _terminal.Size;
             var hosted = SafeList(); // une seule lecture de l'hôte pour l'attache : taille du pseudo-terminal, nom, panneau
-            var ptyRows = surface.Configure(target, cols, rows, surface.Available && hosted is not null ? new AttachPanelInfo(hosted, [], null) : null);
+            var last = _lastInfo;
+            var ptyRows = surface.Configure(target, cols, rows,
+                surface.Available && hosted is not null ? new AttachPanelInfo(hosted, last?.Views ?? [], last?.Limits, last?.Usage) : null);
             var current = hosted?.FirstOrDefault(s => s.Target == target || s.Id == target);
             var sizeKey = current?.Id ?? target;
             var asked = _requested.TryGetValue(sizeKey, out var previous) ? previous : ((int, int)?)null;
@@ -317,6 +320,7 @@ public sealed class AttachClient
                     if (surface.Active) // panneau masqué ou terminal trop petit : rien à montrer, rien à collecter
                     {
                         var info = _panel!.Collect(_list(), target, stop, surface.UsageActive); // l'usage global (coûteux) n'est calculé qu'en mode usage
+                        _lastInfo = info;
                         if (!stop.IsCancellationRequested) surface.SetInfo(info);
                     }
                     surface.Tick();
@@ -390,7 +394,11 @@ public sealed class AttachClient
             lock (resizeGate)
             {
                 var (cols, rows) = _terminal.Size; // taille courante, pas celle du dernier redimensionnement vu
-                SendResize(channel, sizeKey, target, cols, usage ? surface.ToggleUsage(cols, rows) : surface.Toggle(cols, rows)); // un seul changement de taille par bascule
+                var before = surface.PtyRowsNow;
+                var ptyRows = usage ? surface.ToggleUsage(cols, rows) : surface.Toggle(cols, rows);
+                // Un seul changement de taille par bascule, et aucun si le pseudo-terminal garde sa taille (terminal trop bas pour le mode usage) :
+                // chaque redimensionnement fait tout redessiner à la session.
+                if (ptyRows != before) SendResize(channel, sizeKey, target, cols, ptyRows);
             }
         }
         catch (Exception ex) when (IsConnectionError(ex))

@@ -35,8 +35,9 @@ public sealed class AttachPanel : IAttachPanel
     private readonly TimeProvider _time;
     private readonly Func<UsageReport?>? _usage;
     private readonly OffscreenRenderer? _offscreen;
-    private readonly object _usageGate = new();
-    private UsageReport? _usageReport;
+    private readonly object _computeGate = new(); // calcul de l'usage (plusieurs secondes) : jamais tenu par le rendu
+    private readonly object _renderGate = new();  // rendu hors écran (non réentrant) : rapide
+    private volatile UsageReport? _usageReport;   // dernier rapport connu, publié pour les lecteurs sans attendre le calcul
     private DateTimeOffset _usageAt = DateTimeOffset.MinValue;
 
     /// <summary>Âge toléré du rapport d'usage : son calcul parcourt les transcriptions, il est refait au plus une fois par minute.</summary>
@@ -74,35 +75,34 @@ public sealed class AttachPanel : IAttachPanel
         cancellation.ThrowIfCancellationRequested();
         var shown = AttachNavigation.Tabs(sessions, target).Select(s => s.Target).ToList(); // seules les sessions des onglets sont lues
         var views = shown.Count == 0 ? [] : _views(shown);
-        return new AttachPanelInfo(sessions, views, _rates.Load(), includeUsage ? UsageReportCached(cancellation) : null);
+        if (includeUsage) RefreshUsage(cancellation);
+        return new AttachPanelInfo(sessions, views, _rates.Load(), _usageReport); // hors mode usage : le dernier rapport connu, jamais de calcul
     }
 
-    // Calcul coûteux (transcriptions, même index incrémental que le tableau de bord) : au plus une fois par minute, et seulement en mode usage.
-    private UsageReport? UsageReportCached(CancellationToken cancellation)
+    // Calcul coûteux (transcriptions, même index incrémental que le tableau de bord) : au plus une fois par minute, et seulement en mode usage. Un échec compte
+    // comme une tentative (sinon recalcul à chaque collecte) et garde le rapport précédent. Le rendu n'attend jamais ce calcul (verrous distincts).
+    private void RefreshUsage(CancellationToken cancellation)
     {
-        lock (_usageGate)
+        lock (_computeGate)
         {
             var now = _time.GetUtcNow();
-            if (_usage is not null && (_usageReport is null || now - _usageAt >= UsageMaxAge))
+            if (_usage is null || (_usageAt != DateTimeOffset.MinValue && now - _usageAt < UsageMaxAge)) return; // dernière tentative récente (réussie ou non)
+            cancellation.ThrowIfCancellationRequested();
+            _usageAt = now;
+            try
             {
-                cancellation.ThrowIfCancellationRequested();
-                try
-                {
-                    _usageReport = _usage();
-                    _usageAt = now;
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    // le rapport précédent est gardé (cosmétique) ; nouvelle tentative à la prochaine collecte
-                }
+                _usageReport = _usage() ?? _usageReport;
             }
-            return _usageReport;
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // cosmétique : le rapport précédent (s'il y en a un) est gardé jusqu'à la prochaine tentative
+            }
         }
     }
 
     public IReadOnlyList<string> Render(AttachPanelInfo info, string target, int columns, bool usage = false, bool usageRefused = false)
     {
-        lock (_usageGate) return Compose(info, target, columns, _time.GetUtcNow(), usage, usageRefused, _offscreen);
+        lock (_renderGate) return Compose(info, target, columns, _time.GetUtcNow(), usage, usageRefused, _offscreen);
     }
 
     /// <summary>
@@ -136,7 +136,8 @@ public sealed class AttachPanel : IAttachPanel
         if (offscreen is not null)
         {
             // Mêmes blocs et mêmes largeurs de barres que sous le tableau du tableau de bord (« trois colonnes »), limités à la hauteur du panneau.
-            var blocks = StatsPanel.Build(info.Usage, info.Limits, now, barWidth: 5, nameWidth: 12);
+            // Trois modèles et trois agents au plus (puis « autres ») : titre comprise, la ligne « autres » tient dans la hauteur et les parts restent cohérentes.
+            var blocks = StatsPanel.Build(info.Usage, info.Limits, now, barWidth: 5, nameWidth: 12, topModels: 3, topAgents: 3);
             var columns = new[] { blocks.Plan, blocks.Models, blocks.Agents }.Select(b => (IReadOnlyList<string>)b.Take(AttachPanelLayout.UsageBlockRows).ToList()).ToList();
             var widths = columns.Select(c => c.Max(l => Cells(SpectreMarkup.Remove(l)))).ToList();
             var shown = 3; // moins de colonnes si la largeur manque : agents d'abord, puis modèles ; le forfait reste

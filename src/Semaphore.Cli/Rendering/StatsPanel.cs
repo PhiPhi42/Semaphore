@@ -23,10 +23,11 @@ public static class StatsPanel
     private const int TopModels = 4;
     private const int TopAgents = 5;
 
-    public static StatsBlocks Build(UsageReport? usage, RateLimitSnapshot? plan, DateTimeOffset now, int barWidth = 8, int nameWidth = 16)
+    public static StatsBlocks Build(UsageReport? usage, RateLimitSnapshot? plan, DateTimeOffset now, int barWidth = 8, int nameWidth = 16,
+        int topModels = TopModels, int topAgents = TopAgents)
     {
         // Forfait : barre courte pour laisser la place à l'heure de réinitialisation.
-        return new StatsBlocks(PlanLines(plan, now, PlanBarWidth), ModelLines(usage, barWidth, nameWidth), AgentLines(usage, barWidth, nameWidth));
+        return new StatsBlocks(PlanLines(plan, now, PlanBarWidth), ModelLines(usage, barWidth, nameWidth, topModels), AgentLines(usage, barWidth, nameWidth, topAgents));
     }
 
     private const int PlanBarWidth = 5;
@@ -79,15 +80,15 @@ public static class StatsPanel
 
     // ---- modèles et agents -------------------------------------------------------------------------------------------
 
-    public static List<string> ModelLines(UsageReport? usage, int barWidth = 8, int nameWidth = 16)
+    public static List<string> ModelLines(UsageReport? usage, int barWidth = 8, int nameWidth = 16, int top = TopModels)
     {
-        var shares = Shares(usage?.Last7Days.ByModel.Select(p => (p.Key.Replace("claude-", ""), p.Value.Fresh)), TopModels);
+        var shares = Shares(usage?.Last7Days.ByModel.Select(p => (p.Key.Replace("claude-", ""), p.Value.Fresh)), top);
         return Block("Modèles · 7 j", shares, barWidth, nameWidth, color: "blue");
     }
 
-    public static List<string> AgentLines(UsageReport? usage, int barWidth = 8, int nameWidth = 16)
+    public static List<string> AgentLines(UsageReport? usage, int barWidth = 8, int nameWidth = 16, int top = TopAgents)
     {
-        var shares = Shares(usage?.AgentsLast7Days?.Select(p => (p.Key, p.Value.Fresh)), TopAgents);
+        var shares = Shares(usage?.AgentsLast7Days?.Select(p => (p.Key, p.Value.Fresh)), top);
         return Block("Agents · 7 j", shares, barWidth, nameWidth, color: "cyan");
     }
 

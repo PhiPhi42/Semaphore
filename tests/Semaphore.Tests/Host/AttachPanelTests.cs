@@ -41,6 +41,20 @@ public class AttachPanelTests
         public bool Enabled { get; set; } = true;
         public bool UsageMode { get; set; }
 
+        /// <summary>Rapport renvoyé par chaque collecte (simule l'usage calculé en mode usage).</summary>
+        internal Semaphore.Core.Usage.UsageReport? CollectedUsage { get; set; }
+
+        private readonly List<(string Target, bool HasUsage)> _rendered = [];
+
+        /// <summary>Chaque rendu : session et présence d'un rapport d'usage dans les informations.</summary>
+        internal IReadOnlyList<(string Target, bool HasUsage)> Rendered
+        {
+            get
+            {
+                lock (_rendered) return [.. _rendered];
+            }
+        }
+
         private readonly List<bool> _usageRequests = [];
 
         /// <summary>Pour chaque collecte, si l'usage global était demandé (mode usage affiché).</summary>
@@ -61,11 +75,12 @@ public class AttachPanelTests
             Interlocked.Increment(ref _collected);
             CancelledOnReturn = cancellation.IsCancellationRequested;
             if (Fail) throw new InvalidOperationException("collecte en échec");
-            return new AttachPanelInfo(sessions, [], null);
+            return new AttachPanelInfo(sessions, [], null, CollectedUsage);
         }
 
         public IReadOnlyList<string> Render(AttachPanelInfo info, string target, int columns, bool usage = false, bool usageRefused = false)
         {
+            lock (_rendered) _rendered.Add((target, info.Usage is not null));
             List<string> lines = [];
             if (usage) lines.AddRange(Enumerable.Range(1, AttachPanelLayout.UsageRows - AttachPanelLayout.NormalRows).Select(i => $"USAGE{i}[{columns}]"));
             lines.Add(Constant ? $"ONGLETS[{target}|{columns}]" : $"ONGLETS[{target}|{columns}|{info.Sessions.Count}|{Collected}]");

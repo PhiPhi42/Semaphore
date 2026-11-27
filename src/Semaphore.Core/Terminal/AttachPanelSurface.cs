@@ -139,7 +139,7 @@ internal sealed class AttachPanelSurface
         lock (_gate)
         {
             if (_closed) return;
-            _info = info;
+            _info = info.Usage is null && _info?.Usage is { } known ? info with { Usage = known } : info; // hors mode usage la collecte n'en renvoie pas : on garde le dernier connu
             if (!_active) return;
             var previous = _lines;
             Render();
@@ -203,9 +203,9 @@ internal sealed class AttachPanelSurface
         lock (_gate)
         {
             if (_closed) return PtyRowsLocked();
-            _usageWanted = !_usageWanted;
-            usage = _usageWanted;
             showed = !_enabled;
+            _usageWanted = showed || !_usageWanted; // panneau masqué : il réapparaît en mode usage, quelle que soit la préférence
+            usage = _usageWanted;
             _enabled = true;
             Relayout(columns, rows);
             ptyRows = PtyRowsLocked();
