@@ -244,8 +244,11 @@ public sealed class SessionCatalog : IPendingProbe
         var job = _jobs?.Read(jobId);
 
         // Attentes : question à choix (transcription) et demande signalée par un hook, effacée dès que la transcription a avancé.
-        var live = view.State != SessionState.Finished;
-        var request = live ? _pending?.Load(view.SessionId) : null;
+        var state = view.State != SessionState.Finished && agent?.State != null ? SessionStateMapper.Map(agent.State, agent.Status) : view.State;
+        var live = state != SessionState.Finished;
+        // Une demande de permission n'existe que si la session est arrêtée sur elle : une session « en cours » a déjà reçu sa réponse (outil long en route,
+        // rien n'est encore écrit dans la transcription), répondre enverrait Entrée ou Échap à une session qui travaille.
+        var request = live && state != SessionState.Running ? _pending?.Load(view.SessionId) : null;
         if (request != null && Advanced(request, stats, transcript)) request = null;
 
         return view with
@@ -258,7 +261,7 @@ public sealed class SessionCatalog : IPendingProbe
             Detail = job?.Detail,
             Needs = job?.Needs,
             Result = job?.Result,
-            State = view.State != SessionState.Finished && agent?.State != null ? SessionStateMapper.Map(agent.State, agent.Status) : view.State,
+            State = state,
             Model = stats?.Model,
             ContextTokens = context,
             ContextMax = _options.ContextMaxFor(stats?.Model, context),
@@ -276,6 +279,21 @@ public sealed class SessionCatalog : IPendingProbe
     public PendingChoice? CurrentChoice(string sessionId)
     {
         lock (_gate) return StateOf(sessionId)?.PendingChoice;
+    }
+
+    public SessionState? CurrentState(string sessionId)
+    {
+        lock (_gate)
+        {
+            try
+            {
+                return FindDetailedLocked(sessionId, agentState: true).State;
+            }
+            catch (SemException)
+            {
+                return null;
+            }
+        }
     }
 
     public PendingRequest? CurrentRequest(string sessionId)

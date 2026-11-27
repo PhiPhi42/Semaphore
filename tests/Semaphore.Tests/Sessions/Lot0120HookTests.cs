@@ -84,12 +84,89 @@ public class Lot0120HookTests : IDisposable
     [Fact]
     public void Detail_long_est_tronque_et_sans_caracteres_de_controle()
     {
-        var command = new string('x', 1000) + "\\u001b[31m";
+        var command = new string('x', 2000) + "\\u001b[31m";
         Processor().Process("PermissionRequest", PermissionPayload(input: $"{{\"command\":\"{command}\"}}"));
 
-        var detail = Store.Load(Session)!.Detail!;
-        Assert.True(detail.Length <= 300);
-        Assert.DoesNotContain('\u001b', detail);
+        var pending = Store.Load(Session)!;
+        Assert.True(pending.Detail!.Length <= 1500);
+        Assert.DoesNotContain('\u001b', pending.Detail);
+        Assert.False(pending.DetailComplete);
+        Assert.False(pending.CanAnswerHere); // tronqué : jamais de « oui » à l'aveugle
+    }
+
+    [Fact]
+    public void Detail_court_d_un_outil_connu_est_complet_et_repondable()
+    {
+        Processor().Process("PermissionRequest", PermissionPayload());
+
+        var pending = Store.Load(Session)!;
+        Assert.True(pending.DetailComplete);
+        Assert.True(pending.CanAnswerHere);
+    }
+
+    [Fact]
+    public void Outil_inconnu_ou_au_nom_tronque_n_est_pas_repondable_d_ici()
+    {
+        Processor().Process("PermissionRequest", PermissionPayload("mcp__serveur__outil", "{\"query\":\"abc\"}"));
+        Assert.False(Store.Load(Session)!.CanAnswerHere);
+
+        Processor().Process("PermissionRequest", PermissionPayload(new string('T', 200), "{\"command\":\"ls\"}"));
+        var pending = Store.Load(Session)!;
+        Assert.True(pending.Tool!.Length <= 60); // nom d'outil borné
+        Assert.False(pending.CanAnswerHere);
+    }
+
+    [Fact]
+    public void Stop_efface_l_attente_sans_notifier()
+    {
+        Processor().Process("PermissionRequest", PermissionPayload());
+        _notifier.Sent.Clear();
+
+        Processor().Process("Stop", Encoding.UTF8.GetBytes($"{{\"session_id\":\"{Session}\",\"hook_event_name\":\"Stop\",\"stop_hook_active\":false}}"));
+
+        Assert.Null(Store.Load(Session));
+        Assert.Empty(_notifier.Sent);
+    }
+
+    [Fact]
+    public void Notification_arrivee_avant_la_demande_une_seule_notification_et_le_detail_est_garde()
+    {
+        Processor().Process("Notification", NotificationPayload("permission_prompt", "Claude needs your permission to use Bash"));
+        _time.Now = Now.AddSeconds(1);
+
+        Processor().Process("PermissionRequest", PermissionPayload());
+
+        Assert.Single(_notifier.Sent);
+        Assert.Equal("Bash", Store.Load(Session)!.Tool); // l'entrée précise remplace la générique
+    }
+
+    [Fact]
+    public void Deux_demandes_successives_notifient_chacune()
+    {
+        Processor().Process("PermissionRequest", PermissionPayload());
+        _time.Now = Now.AddSeconds(3);
+        Processor().Process("PermissionRequest", PermissionPayload("Write", "{\"file_path\":\"/p/b.cs\"}"));
+
+        Assert.Equal(2, _notifier.Sent.Count);
+    }
+
+    [Fact]
+    public void Fichier_d_attente_est_prive_des_sa_creation()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        Processor().Process("PermissionRequest", PermissionPayload());
+
+        var mode = File.GetUnixFileMode(Path.Combine(PendingStore.DirectoryIn(_dir.Path), Session + ".json"));
+
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, mode);
+    }
+
+    [Fact]
+    public void Texte_de_notification_linux_est_protege_du_balisage_pango()
+    {
+        var command = NotificationCommand.For(NotifyPlatform.Linux, "T", "echo <b>x</b> && ls", _ => "/x")!;
+
+        Assert.Equal("echo &lt;b&gt;x&lt;/b&gt; &amp;&amp; ls", command.Arguments[^1]);
     }
 
     [Fact]

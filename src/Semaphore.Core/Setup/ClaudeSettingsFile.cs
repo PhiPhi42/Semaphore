@@ -20,9 +20,10 @@ public enum StatusLineState
 
 /// <param name="Valid">Le fichier est absent, vide ou du JSON valide (objet) : sem peut l'inspecter et le modifier.</param>
 /// <param name="Problem">Raison pour laquelle le fichier ne peut pas être modifié (JSON invalide, structure inattendue).</param>
-public sealed record SettingsInspection(bool Valid, string? Problem, StatusLineState StatusLine, bool PermissionHook, bool NotificationHook, string? ForeignCommand)
+public sealed record SettingsInspection(bool Valid, string? Problem, StatusLineState StatusLine, bool PermissionHook, bool NotificationHook, string? ForeignCommand,
+    bool StopHook = false)
 {
-    public bool HooksInstalled => PermissionHook && NotificationHook;
+    public bool HooksInstalled => PermissionHook && NotificationHook && StopHook;
 
     /// <summary>Il manque la ligne d'état (et aucune autre n'existe) ou l'un des hooks : <c>sem setup</c> a quelque chose à ajouter.</summary>
     public bool NeedsSetup => Valid && (!HooksInstalled || StatusLine == StatusLineState.Missing);
@@ -79,7 +80,8 @@ public sealed class ClaudeSettingsFile
         return new SettingsInspection(true, null, state,
             hooks is not null && FindHooks(hooks, HookProcessor.PermissionRequest).Count > 0,
             hooks is not null && FindHooks(hooks, HookProcessor.Notification).Count > 0,
-            foreign);
+            foreign,
+            hooks is not null && FindHooks(hooks, HookProcessor.Stop).Count > 0);
     }
 
     private static (StatusLineState State, string? Foreign) StatusLineOf(JsonObject root)
@@ -154,7 +156,7 @@ public sealed class ClaudeSettingsFile
                 messages.Add("+ ligne d'état « sem statusline » (usage du forfait dans sem)");
                 break;
             case StatusLineState.Ours:
-                if (root["statusLine"] is JsonObject ours && Command(ours) is { } current && current != statusLine && IsPlainOurs(current) && IsStale(current))
+                if (root["statusLine"] is JsonObject ours && Command(ours) is { } current && current != statusLine && SemCommandLine.IsPlain(current, "statusline") && IsStale(current))
                 {
                     ours["command"] = statusLine;
                     messages.Add("~ ligne d'état : chemin de sem périmé, mis à jour");
@@ -192,7 +194,7 @@ public sealed class ClaudeSettingsFile
             var updated = false;
             foreach (var entry in found)
                 // Seule une commande nue « <chemin> hook <événement> » est mise à jour ; une commande personnalisée qui l'appelle n'est jamais réécrite.
-                if (Command(entry) is { } current && current != command && current.TrimEnd().EndsWith(" hook " + name, StringComparison.OrdinalIgnoreCase) && IsStale(current))
+                if (Command(entry) is { } current && current != command && SemCommandLine.IsPlain(current, "hook " + name) && IsStale(current))
                 {
                     entry["command"] = command;
                     updated = true;
@@ -204,12 +206,14 @@ public sealed class ClaudeSettingsFile
 
     private bool RemoveFrom(JsonObject root, List<string> messages)
     {
-        var (state, _) = StatusLineOf(root);
-        if (state == StatusLineState.Ours)
+        var (state, command) = StatusLineOf(root);
+        if (state == StatusLineState.Ours && SemCommandLine.IsPlain(command, "statusline"))
         {
             root.Remove("statusLine");
             messages.Add("- ligne d'état « sem statusline » retirée");
         }
+        else if (state == StatusLineState.Ours)
+            messages.Add($"⚠ la ligne d'état appelle sem dans une commande composée ({Shorten(command)}) : laissée telle quelle, retire l'appel à la main");
         else if (state == StatusLineState.Foreign) messages.Add("= la ligne d'état n'est pas celle de sem : laissée telle quelle");
 
         if (root["hooks"] is null) return true;
@@ -227,6 +231,11 @@ public sealed class ClaudeSettingsFile
                 for (var e = entries.Count - 1; e >= 0; e--)
                     if (entries[e] is JsonObject entry && SemCommandLine.IsSemHook(Command(entry), name))
                     {
+                        if (!SemCommandLine.IsPlain(Command(entry), "hook " + name))
+                        {
+                            messages.Add($"⚠ hook {name} : commande composée ({Shorten(Command(entry))}), laissée telle quelle ; retire l'appel à sem à la main");
+                            continue;
+                        }
                         entries.RemoveAt(e);
                         removedHere = removed = true;
                     }
@@ -255,17 +264,14 @@ public sealed class ClaudeSettingsFile
 
     private static string? Command(JsonObject entry) => entry["command"] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 
-    // Une commande « sem statusline » nue peut être mise à jour (si elle est périmée) ; un pipeline ou un script qui l'appelle n'est jamais réécrit.
-    private static bool IsPlainOurs(string command) => command.TrimEnd().EndsWith("statusline", StringComparison.OrdinalIgnoreCase);
-
     /// <summary>
     /// Le programme appelé par la commande n'existe plus (sem déplacé ou réinstallé ailleurs) : seule une entrée périmée est réécrite. Une commande qui marche
     /// n'est jamais modifiée, même si elle est écrite autrement (guillemets, autre chemin vers le même sem).
     /// </summary>
     internal static bool IsStale(string command)
     {
-        var text = command.TrimStart();
-        var path = text.StartsWith('"') ? text[1..].Split('"', 2)[0] : text.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries)[0];
+        var path = SemCommandLine.Split(command).Program;
+        if (path.StartsWith('~') || path.Contains('$') || path.Contains('%')) return false; // développé par le shell : on ne sait pas juger
         return !File.Exists(path);
     }
 
@@ -327,7 +333,7 @@ public sealed class ClaudeSettingsFile
         var temporary = System.IO.Path.Combine(directory, $".settings.{Guid.NewGuid():N}.tmp");
         try
         {
-            File.WriteAllText(temporary, content, new UTF8Encoding(false));
+            PendingStore.WritePrivate(temporary, content); // 0600 dès la création
             if (!OperatingSystem.IsWindows() && File.Exists(target))
             {
                 try { File.SetUnixFileMode(temporary, File.GetUnixFileMode(target)); }

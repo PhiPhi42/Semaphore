@@ -32,6 +32,8 @@ public class Lot0120AnswerTests : IDisposable
     {
         public PendingChoice? Choice { get; set; }
         public PendingRequest? Request { get; set; }
+        public SessionState? State { get; set; } = SessionState.WaitingInput;
+        public SessionState? CurrentState(string sessionId) => State;
         public List<string> Cleared { get; } = [];
         public PendingChoice? CurrentChoice(string sessionId) => Choice;
         public PendingRequest? CurrentRequest(string sessionId) => Request;
@@ -184,6 +186,55 @@ public class Lot0120AnswerTests : IDisposable
     }
 
     [Fact]
+    public void Permission_acceptee_dans_la_session_outil_long_en_cours_rien_n_est_envoye()
+    {
+        // La demande est encore dans le fichier du hook (la transcription ne bouge pas pendant un outil long), mais la session travaille.
+        var request = Permission();
+        _probe.Request = request;
+        var session = Session(request: request, state: SessionState.Running);
+
+        foreach (var allow in new[] { true, false })
+        {
+            _probe.State = SessionState.Running;
+            var ex = Assert.Throws<SemException>(() => Actions().AnswerPermission(session, allow));
+            Assert.Contains("ne présente plus cette demande", ex.Message);
+        }
+        _probe.State = null; // session introuvable
+        Assert.Throws<SemException>(() => Actions().AnswerPermission(session, true));
+
+        Assert.Empty(_tmux.Keys); // ni Entrée (qui validerait le brouillon) ni Échap (qui interromprait le tour)
+        Assert.Empty(_probe.Cleared);
+    }
+
+    [Theory]
+    [InlineData("Bash", "ls -la", true, true)]
+    [InlineData("Edit", "/p/a.cs", true, true)]
+    [InlineData("Bash", "ls -la", false, false)]          // détail tronqué
+    [InlineData("mcp__x__outil", "abc", true, false)]     // outil inconnu
+    [InlineData("ExitPlanMode", "plan", true, false)]     // plan à valider
+    [InlineData("Bash", "", true, false)]                 // pas de détail
+    [InlineData(null, "ls", true, false)]                 // notification sans outil
+    public void Oui_et_non_ne_sont_proposes_que_pour_un_outil_connu_au_detail_complet(string? tool, string detail, bool complete, bool expected)
+    {
+        var request = new PendingRequest(S1, PendingKind.Permission, tool, detail, null, Now, null, complete);
+
+        Assert.Equal(expected, request.CanAnswerHere);
+    }
+
+    [Fact]
+    public void Demande_non_repondable_d_ici_rien_n_est_envoye()
+    {
+        var request = new PendingRequest(S1, PendingKind.Permission, "ExitPlanMode", "plan", null, Now, null);
+        _probe.Request = request;
+        var session = Session(request: request);
+
+        var ex = Assert.Throws<SemException>(() => Actions().AnswerPermission(session, true));
+
+        Assert.Contains("ouvre la session", ex.Message);
+        Assert.Empty(_tmux.Keys);
+    }
+
+    [Fact]
     public void Touches_natives_entree_echap_fleche_bas()
     {
         Assert.Equal("\r"u8.ToArray(), NativeSessionBackend.KeyBytes(SessionKey.Enter));
@@ -246,8 +297,28 @@ public class Lot0120AnswerTests : IDisposable
             new FakeProcessTable(new Dictionary<int, int> { [1] = 0, [123] = 1 }), new TranscriptLocator(paths), cache, new SubagentReader(cache, time), options, pending: store);
     }
 
-    private void SessionFileFor(int pid = 123) =>
-        _dir.Write($".claude/sessions/{pid}.json", JsonSerializer.Serialize(new { pid, sessionId = S1, cwd = "/p/proj", status = "waiting", startedAt = 1_781_000_000_000L, updatedAt = 1_781_000_100_000L }));
+    private void SessionFileFor(int pid = 123, string status = "waiting") =>
+        _dir.Write($".claude/sessions/{pid}.json", JsonSerializer.Serialize(new { pid, sessionId = S1, cwd = "/p/proj", status, startedAt = 1_781_000_000_000L, updatedAt = 1_781_000_100_000L }));
+
+    [Fact]
+    public void Session_en_cours_n_a_pas_de_demande_de_permission()
+    {
+        // Permission acceptée dans la session, outil long : le fichier du hook reste, la transcription n'a pas bougé, mais la session travaille.
+        SessionFileFor(status: "busy");
+        _dir.WriteLines($".claude/projects/-p-proj/{S1}.jsonl", [User("Q", "2026-11-27T09:58:00.000Z")]);
+        var catalog = Catalog(out var store);
+        store.Save(new PendingRequest(S1, PendingKind.Permission, "Bash", "sleep 600", null, Now, null));
+
+        var running = Assert.Single(catalog.Load());
+        Assert.Equal(SessionState.Running, running.State);
+        Assert.Null(running.Request);
+        Assert.False(running.IsWaitingForAnswer);
+
+        SessionFileFor(status: "waiting"); // la session s'arrête sur la boîte : la demande réapparaît
+        var waiting = Assert.Single(catalog.Load());
+        Assert.NotNull(waiting.Request);
+        Assert.Equal(SessionState.WaitingInput, catalog.CurrentState(S1));
+    }
 
     private static string AskLine() => Assistant("msg_ask", timestamp: "2026-11-27T09:59:00.000Z", stopReason: "tool_use",
         content: [ToolUse("toolu_ask", "AskUserQuestion", new { questions = new[] { new { question = "Garder ?", header = "H", multiSelect = false, options = new[] { new { label = "Oui", description = "d" }, new { label = "Non", description = "d" } } } } })]);

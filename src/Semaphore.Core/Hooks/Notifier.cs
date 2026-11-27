@@ -47,11 +47,14 @@ public sealed record NotificationCommand(string FileName, IReadOnlyList<string> 
                     ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
                     new Dictionary<string, string> { ["SEM_NOTIFY_TITLE"] = title, ["SEM_NOTIFY_BODY"] = body });
             default:
+                // notify-send interprète le corps comme du balisage Pango : & < > échappés (un texte de commande ne doit pas devenir du balisage).
                 return locate("notify-send") is { } notify
-                    ? new NotificationCommand(notify, ["-a", "Sémaphore", "--", title, body], none)
+                    ? new NotificationCommand(notify, ["-a", "Sémaphore", "--", Pango(title), Pango(body)], none)
                     : null;
         }
     }
+
+    private static string Pango(string text) => text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
 
     /// <summary>Une ligne, sans caractère de contrôle, tronquée.</summary>
     public static string Clean(string? text, int max)

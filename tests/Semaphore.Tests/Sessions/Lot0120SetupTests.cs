@@ -123,7 +123,8 @@ public class Lot0120SetupTests : IDisposable
         Write($$"""
             { "statusLine": { "type": "command", "command": "{{unix}} statusline" },
               "hooks": { "PermissionRequest": [ { "hooks": [ { "type": "command", "command": "\"{{unix}}\" hook PermissionRequest" } ] } ],
-                         "Notification": [ { "matcher": "idle_prompt", "hooks": [ { "type": "command", "command": "{{win}} hook Notification" } ] } ] } }
+                         "Notification": [ { "matcher": "idle_prompt", "hooks": [ { "type": "command", "command": "{{win}} hook Notification" } ] } ],
+                         "Stop": [ { "hooks": [ { "type": "command", "command": "{{unix}} hook Stop" } ] } ] } }
             """);
         var before = File.ReadAllText(_settings);
 
@@ -294,6 +295,76 @@ public class Lot0120SetupTests : IDisposable
         var root = Read();
         Assert.Null(root["hooks"]);
         Assert.Equal("~/.claude/statusline.sh", root["statusLine"]!["command"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Retrait_ne_touche_pas_une_commande_composee_et_la_signale()
+    {
+        Write("""
+            { "statusLine": { "type": "command", "command": "~/.claude/mon.sh | /p/sem statusline > /dev/null; echo ok" },
+              "hooks": { "Notification": [ { "hooks": [ { "type": "command", "command": "notify.sh && \"/p/sem\" hook Notification" } ] } ],
+                         "Stop": [ { "hooks": [ { "type": "command", "command": "\"/p/sem\" hook Stop" } ] } ] } }
+            """);
+
+        var result = File_().Remove();
+
+        Assert.True(result.Success);
+        var root = Read();
+        Assert.Equal("~/.claude/mon.sh | /p/sem statusline > /dev/null; echo ok", root["statusLine"]!["command"]!.GetValue<string>()); // composée : laissée
+        Assert.Equal(["notify.sh && \"/p/sem\" hook Notification"], Commands(root, "Notification"));
+        Assert.Null(root["hooks"]!["Stop"]); // nue : retirée
+        Assert.Equal(2, result.Messages.Count(m => m.StartsWith('⚠') && m.Contains("commande composée")));
+    }
+
+    [Theory]
+    [InlineData("\"/p/sem\" statusline", "statusline", true)]
+    [InlineData("/p/sem statusline", "statusline", true)]
+    [InlineData("C:/u/sem.exe hook Stop", "hook Stop", true)]
+    [InlineData("\"/p/sem\" statusline | tee x", "statusline", false)]
+    [InlineData("echo; /p/sem statusline", "statusline", false)]
+    [InlineData("env X=1 /p/sem hook Stop", "hook Stop", false)]
+    [InlineData("/p/autre statusline", "statusline", false)]
+    [InlineData("/p/sem statusline --install", "statusline", false)]
+    public void Commande_nue_de_sem(string command, string subcommand, bool expected)
+    {
+        Assert.Equal(expected, SemCommandLine.IsPlain(command, subcommand));
+    }
+
+    [Fact]
+    public void Chemin_unix_avec_caracteres_speciaux_est_protege_et_se_relit()
+    {
+        const string path = "/home/u/a \"b\" $HOME `x` \\y/sem";
+
+        var command = SemCommandLine.CommandPath(path, windows: false);
+
+        Assert.Equal("\"/home/u/a \\\"b\\\" \\$HOME \\`x\\` \\\\y/sem\"", command);
+        Assert.Equal(path, SemCommandLine.Split(command + " hook Stop").Program);
+        Assert.True(SemCommandLine.IsPlain(command + " hook Stop", "hook Stop"));
+    }
+
+    [Fact]
+    public void Chemin_avec_tilde_ou_variable_n_est_pas_juge_perime()
+    {
+        Assert.False(ClaudeSettingsFile.IsStale("~/.dotnet/tools/sem statusline"));
+        Assert.False(ClaudeSettingsFile.IsStale("\"$HOME/.dotnet/tools/sem\" hook Stop"));
+        Assert.False(ClaudeSettingsFile.IsStale("%USERPROFILE%/.dotnet/tools/sem.exe statusline"));
+        Assert.True(ClaudeSettingsFile.IsStale("/chemin/inexistant/sem statusline"));
+    }
+
+    [Fact]
+    public void Hook_de_fin_de_tour_est_installe_et_requis()
+    {
+        File_().Install();
+
+        Assert.Equal(["\"/home/u/.dotnet/tools/sem\" hook Stop"], Commands(Read(), "Stop"));
+        Assert.True(File_().Inspect().StopHook);
+        // une configuration d'avant (deux hooks) a quelque chose à ajouter
+        File_().Remove();
+        Write("""
+            { "hooks": { "PermissionRequest": [ { "hooks": [ { "type": "command", "command": "\"/home/u/.dotnet/tools/sem\" hook PermissionRequest" } ] } ],
+                         "Notification": [ { "hooks": [ { "type": "command", "command": "\"/home/u/.dotnet/tools/sem\" hook Notification" } ] } ] } }
+            """);
+        Assert.False(File_().Inspect().HooksInstalled);
     }
 
     [Fact]
@@ -475,7 +546,7 @@ public class Lot0120SetupTests : IDisposable
     public void Question_posee_seulement_si_permise_et_utile()
     {
         var missing = new SettingsInspection(true, null, StatusLineState.Missing, false, false, null);
-        var complete = new SettingsInspection(true, null, StatusLineState.Ours, true, true, null);
+        var complete = new SettingsInspection(true, null, StatusLineState.Ours, true, true, null, StopHook: true);
         var invalid = new SettingsInspection(false, "json", StatusLineState.Missing, false, false, null);
         var hooksOnly = new SettingsInspection(true, null, StatusLineState.Foreign, false, true, "script.sh");
 

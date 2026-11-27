@@ -4,7 +4,7 @@ namespace Semaphore.Core.Hooks;
 public static class BoundedInput
 {
     public const int DefaultMaxBytes = 8 << 20;
-    public static readonly TimeSpan DefaultDeadline = TimeSpan.FromSeconds(2);
+    public static readonly TimeSpan DefaultDeadline = TimeSpan.FromSeconds(1);
 
     /// <summary>
     /// Lit jusqu'à la fin du flux, <paramref name="maxBytes"/> octets ou <paramref name="deadline"/> ; renvoie ce qui a été lu.

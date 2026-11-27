@@ -89,18 +89,36 @@ public sealed class ReplyFlow
 
         AnsiConsole.Clear();
         AnsiConsole.MarkupLine($"[bold]{Fmt.Safe(session.Name)}[/] demande une autorisation :");
-        AnsiConsole.MarkupLine($"[yellow]{Fmt.Safe(request.Tool ?? "?")}[/] {(string.IsNullOrWhiteSpace(request.Detail) ? "" : Fmt.Safe(request.Detail, 600))}");
+        // Le détail est affiché en entier (il se replie sur plusieurs lignes) : « Oui » n'est proposé que si l'outil est connu, le détail complet et visible en entier.
+        var detail = request.Detail ?? "";
+        AnsiConsole.MarkupLine($"[yellow]{Markup.Escape(request.Tool ?? "?")}[/] {Markup.Escape(detail)}");
         AnsiConsole.WriteLine();
+        var answerable = request.CanAnswerHere && FitsOnScreen(detail);
+        if (!answerable)
+            AnsiConsole.MarkupLine("[yellow]Outil ou détail qui ne s'affiche pas en entier[/] : cette demande ne se répond pas d'ici (ni oui ni non à l'aveugle).");
 
         // « Annuler » en premier : valider d'emblée avec Entrée ne doit jamais autoriser quoi que ce soit.
         var picked = AnsiConsole.Prompt(new SelectionPrompt<string>()
             .Title("Ta réponse")
-            .AddChoices([CancelLabel, yes, no, OpenLabel]));
+            .AddChoices(answerable ? [CancelLabel, yes, no, OpenLabel] : [CancelLabel, OpenLabel]));
         if (picked == CancelLabel) return ReplyOutcome.Done;
         if (picked == OpenLabel) return ReplyOutcome.OpenSession;
 
         Report(() => _actions.AnswerPermission(session, allow: picked == yes));
         return ReplyOutcome.Done;
+    }
+
+    /// <summary>Le texte tient dans l'espace restant de l'écran (hauteur moins l'en-tête et le menu) : sinon une partie de la commande serait cachée.</summary>
+    private static bool FitsOnScreen(string text)
+    {
+        try
+        {
+            return text.Length <= Math.Max(1, Console.WindowHeight - 12) * Math.Max(20, Console.WindowWidth - 2);
+        }
+        catch (IOException)
+        {
+            return text.Length <= 400;
+        }
     }
 
     // ---- artefacts ---------------------------------------------------------------------------------------------------

@@ -336,10 +336,17 @@ public sealed class SessionActions
         var shown = session.Request is { Kind: PendingKind.Permission } r ? r : throw new SemException($"« {session.Name} » n'a pas de demande de permission en attente.");
         var probe = _pending ?? throw new SemException("Réponse impossible : la transcription ne peut pas être relue.");
 
+        // Entrée ou Échap ne se justifient que pour une boîte dont on connaît tout le contenu (outil connu, détail complet affiché en entier).
+        if (!shown.CanAnswerHere)
+            throw new SemException($"La demande de « {session.Name} » (outil ou détail non affichable en entier) ne se répond pas d'ici : ouvre la session. Rien n'a été envoyé.");
+
         var pane = PaneForKeys(session);
         var current = probe.CurrentRequest(session.SessionId);
         if (current is not { Kind: PendingKind.Permission } || current.At != shown.At)
             throw new SemException($"La demande de « {session.Name} » n'est plus en attente (déjà répondue ?) : rien n'a été envoyé.");
+        // État relu juste avant l'envoi : la session doit être arrêtée sur une demande. Une session en cours (outil long après acceptation dans la session) ne reçoit rien.
+        if (probe.CurrentState(session.SessionId) != SessionState.WaitingInput)
+            throw new SemException($"La session « {session.Name} » ne présente plus cette demande : rien n'a été envoyé.");
 
         SendKeys(pane, [allow ? SessionKey.Enter : SessionKey.Escape]);
         probe.ClearRequest(session.SessionId);

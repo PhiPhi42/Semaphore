@@ -52,7 +52,14 @@ public sealed class UrlOpener : IUrlOpener
             RedirectStandardError = true
         };
         info.ArgumentList.Add(url);
-        using var process = Process.Start(info);
-        process?.StandardInput.Close();
+        // Sorties redirigées pour ne pas écrire sur le tableau de bord, mais vidées en continu (sinon xdg-open ou le navigateur se bloquerait
+        // sur un tuyau plein) ; le processus n'est pas libéré ici : la lecture asynchrone continue jusqu'à sa fin.
+        var process = Process.Start(info);
+        if (process is null) return;
+        process.OutputDataReceived += (_, _) => { };
+        process.ErrorDataReceived += (_, _) => { };
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+        process.StandardInput.Close();
     }
 }

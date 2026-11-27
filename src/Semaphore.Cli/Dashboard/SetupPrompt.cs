@@ -32,6 +32,7 @@ public static class SetupPrompt
         if (inspection.StatusLine == StatusLineState.Missing) missing.Add("ligne d'état (usage du forfait)");
         if (!inspection.PermissionHook) missing.Add("hook de permission");
         if (!inspection.NotificationHook) missing.Add("hook de notification");
+        if (!inspection.StopHook) missing.Add("hook de fin de tour");
         return
         [
             $"[bold]Configurer Claude Code pour sem[/] (ligne d'état, hooks permission/notification) ? [grey]{Markup.Escape(string.Join(", ", missing))} manque dans {Markup.Escape(settingsPath)}[/]",

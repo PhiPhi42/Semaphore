@@ -15,6 +15,9 @@ public interface IPendingProbe
     /// <summary>Demande de permission actuellement en attente (fichier de hook non dépassé par la transcription), ou null.</summary>
     PendingRequest? CurrentRequest(string sessionId);
 
+    /// <summary>État de la session relu maintenant (fichier de session et <c>claude agents</c>), ou null si elle est introuvable.</summary>
+    SessionState? CurrentState(string sessionId);
+
     /// <summary>Efface l'attente enregistrée par un hook (réponse envoyée).</summary>
     void ClearRequest(string sessionId);
 }

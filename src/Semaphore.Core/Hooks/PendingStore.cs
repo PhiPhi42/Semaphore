@@ -17,8 +17,19 @@ public enum PendingKind
 /// Attente signalée par un hook de Claude Code (<c>PermissionRequest</c>, <c>Notification</c>) pour une session.
 /// L'attente disparaît d'elle-même quand la transcription avance après <paramref name="At"/> (voir <see cref="IsAnsweredBy"/>).
 /// </summary>
-public sealed record PendingRequest(string SessionId, PendingKind Kind, string? Tool, string? Detail, string? Message, DateTimeOffset At, string? Cwd)
+/// <param name="DetailComplete">Le détail (commande, fichier, URL) est celui de l'outil en entier, sans troncature : condition pour répondre « oui » à l'aveugle depuis le tableau de bord.</param>
+public sealed record PendingRequest(string SessionId, PendingKind Kind, string? Tool, string? Detail, string? Message, DateTimeOffset At, string? Cwd, bool DetailComplete = true)
 {
+    /// <summary>Outils dont le détail est un texte court et lisible en entier (commande, chemin, URL, requête, motif).</summary>
+    public static readonly IReadOnlyCollection<string> KnownTools =
+        ["Bash", "PowerShell", "Edit", "Write", "MultiEdit", "Read", "NotebookEdit", "WebFetch", "WebSearch", "Glob", "Grep"];
+
+    /// <summary>
+    /// « Oui » (Entrée) n'est proposé que pour une permission dont l'outil est connu et dont le détail est complet et affiché en entier ; sinon (détail tronqué,
+    /// outil MCP ou autre sans description, plan à valider…) la seule issue sûre est d'ouvrir la session.
+    /// </summary>
+    public bool CanAnswerHere => Kind == PendingKind.Permission && Tool is { } t && KnownTools.Contains(t) && !string.IsNullOrWhiteSpace(Detail) && DetailComplete;
+
     /// <summary>Tolérance sur l'horloge : une entrée de transcription écrite dans cette seconde n'est pas une réponse.</summary>
     public static readonly TimeSpan Grace = TimeSpan.FromSeconds(1);
 
@@ -65,6 +76,7 @@ public sealed class PendingStore
             ["kind"] = request.Kind == PendingKind.Permission ? "permission" : "input",
             ["tool"] = request.Tool,
             ["detail"] = request.Detail,
+            ["detailComplete"] = request.DetailComplete,
             ["message"] = request.Message,
             ["at"] = request.At.ToString("o"),
             ["cwd"] = request.Cwd
@@ -72,7 +84,7 @@ public sealed class PendingStore
         var temporary = $"{file}.{Guid.NewGuid():N}.tmp";
         try
         {
-            File.WriteAllText(temporary, json.ToJsonString());
+            WritePrivate(temporary, json.ToJsonString());
             File.Move(temporary, file, overwrite: true);
         }
         finally
@@ -93,12 +105,74 @@ public sealed class PendingStore
             var at = Str(root, "at") is { } s && DateTimeOffset.TryParse(s, null, System.Globalization.DateTimeStyles.RoundtripKind, out var t) ? t : (DateTimeOffset?)null;
             if (at is null) return null;
             var kind = Str(root, "kind") == "permission" ? PendingKind.Permission : PendingKind.Input;
-            return new PendingRequest(sessionId, kind, Str(root, "tool"), Str(root, "detail"), Str(root, "message"), at.Value, Str(root, "cwd"));
+            var complete = root.TryGetProperty("detailComplete", out var c) && c.ValueKind == JsonValueKind.True; // absent (ancien fichier) : jamais « complet »
+            return new PendingRequest(sessionId, kind, Str(root, "tool"), Str(root, "detail"), Str(root, "message"), at.Value, Str(root, "cwd"), complete);
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
             return null; // fichier illisible ou en cours de remplacement : pas d'attente
         }
+    }
+
+    /// <summary>Fichier créé en 0600 d'emblée (jamais lisible par d'autres, même un instant).</summary>
+    internal static void WritePrivate(string path, string content)
+    {
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        using var stream = new FileStream(path, options);
+        stream.Write(System.Text.Encoding.UTF8.GetBytes(content));
+    }
+
+    /// <summary>
+    /// Une seule notification quand <c>PermissionRequest</c> et la notification <c>permission_prompt</c> arrivent pour la même boîte : le premier arrivé réserve
+    /// (création exclusive d'un fichier-témoin), l'autre, d'une source différente dans le délai, ne notifie pas. Deux demandes de la même source notifient toutes les deux.
+    /// </summary>
+    public bool ClaimNotification(string sessionId, string source, DateTimeOffset now, TimeSpan window)
+    {
+        if (_directory is null || !IsValidSessionId(sessionId)) return true;
+        var marker = Path.Combine(_directory, sessionId + ".echo");
+        var content = $"{source}|{now.UtcTicks}";
+        try
+        {
+            try
+            {
+                using var created = new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                created.Write(System.Text.Encoding.UTF8.GetBytes(content));
+                return true; // premier arrivé
+            }
+            catch (IOException) when (File.Exists(marker))
+            {
+                // un témoin existe déjà : à qui est-il, et est-il récent ?
+            }
+            var parts = ReadMarker(marker);
+            if (parts is null) return false; // en cours d'écriture par l'autre processus
+            var (otherSource, at) = parts.Value;
+            if (otherSource == source || now - at >= window || now < at)
+            {
+                File.WriteAllText(marker, content);
+                return true;
+            }
+            return false; // l'autre source vient de notifier cette même demande
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true; // dans le doute, mieux vaut une notification de trop qu'aucune
+        }
+    }
+
+    private static (string Source, DateTimeOffset At)? ReadMarker(string marker)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                var text = File.ReadAllText(marker).Split('|');
+                if (text.Length == 2 && long.TryParse(text[1], out var ticks)) return (text[0], new DateTimeOffset(ticks, TimeSpan.Zero));
+            }
+            catch (Exception ex) when (ex is IOException or ArgumentOutOfRangeException) { }
+            Thread.Sleep(20);
+        }
+        return null;
     }
 
     /// <summary>Efface l'attente d'une session (réponse envoyée depuis le tableau de bord).</summary>
@@ -121,7 +195,7 @@ public sealed class PendingStore
         try
         {
             if (_directory is null || !Directory.Exists(_directory)) return;
-            foreach (var file in Directory.EnumerateFiles(_directory, "*.json"))
+            foreach (var file in Directory.EnumerateFiles(_directory).Where(f => f.EndsWith(".json") || f.EndsWith(".echo")))
                 if (now - File.GetLastWriteTimeUtc(file) > MaxAge) File.Delete(file);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

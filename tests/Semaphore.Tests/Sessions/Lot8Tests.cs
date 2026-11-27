@@ -424,7 +424,9 @@ public class RateLimitStoreTests : IDisposable
         // Sous Windows (plateforme par défaut d'InstallBlock), un chemin sans caractère spécial reste nu : PowerShell n'exécute pas une chaîne entre guillemets.
         Assert.Equal(OperatingSystem.IsWindows() ? "/usr/local/bin/sem statusline" : "\"/usr/local/bin/sem\" statusline", status.GetProperty("command").GetString());
         Assert.True(status.GetProperty("refreshInterval").GetInt32() > 0);
-        Assert.Contains("C:\\\\tools\\\\sem", StatusLine.InstallBlock("C:\\tools\\sem", windows: false)); // échappement JSON
+        // Hors Windows, un antislash du chemin est protégé pour le shell (\\), puis échappé pour le JSON (\\\\).
+        using var escaped = System.Text.Json.JsonDocument.Parse("{" + StatusLine.InstallBlock("C:\\tools\\sem", windows: false) + "}");
+        Assert.Equal("\"C:\\\\tools\\\\sem\" statusline", escaped.RootElement.GetProperty("statusLine").GetProperty("command").GetString());
     }
 
     [Fact]
@@ -448,7 +450,7 @@ public class RateLimitStoreTests : IDisposable
     {
         using var doc = System.Text.Json.JsonDocument.Parse("{" + StatusLine.InstallBlock(@"C:\Users\Jean Dupont\.dotnet\tools\sem.exe", windows: false) + "}");
 
-        Assert.Equal("\"C:\\Users\\Jean Dupont\\.dotnet\\tools\\sem.exe\" statusline", doc.RootElement.GetProperty("statusLine").GetProperty("command").GetString());
+        Assert.Equal("\"C:\\\\Users\\\\Jean Dupont\\\\.dotnet\\\\tools\\\\sem.exe\" statusline", doc.RootElement.GetProperty("statusLine").GetProperty("command").GetString());
     }
 
     private sealed class ThrowingStream : Stream
