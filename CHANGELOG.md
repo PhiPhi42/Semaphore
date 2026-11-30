@@ -3,6 +3,11 @@
 Toutes les évolutions notables de Sémaphore sont consignées ici.
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement [SemVer](https://semver.org/lang/fr/).
 
+## [0.12.1] - 2026-11-30
+
+### Modifié
+- **`sem statusline` n'imprime plus rien** : la ligne « 5 h … · 7 j … » affichée par Claude Code au-dessus du mode faisait doublon avec le forfait de la dernière ligne du panneau de sem. La commande continue d'enregistrer le forfait (`ratelimits.json`) ; sortie vide, donc pas de ligne d'état. Aucun changement à faire dans `settings.json` ; les sessions déjà ouvertes prennent l'effet à la prochaine actualisation de la ligne d'état (au plus 60 s) une fois sem mis à jour.
+
 ## [0.12.0] - 2026-11-28
 
 ### Ajouté

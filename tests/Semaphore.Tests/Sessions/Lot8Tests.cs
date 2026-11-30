@@ -334,7 +334,6 @@ public class RateLimitStoreTests : IDisposable
         Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1781524800), snapshot.FiveHour.ResetsAt);
         Assert.Equal(12, snapshot.SevenDay!.UsedPercentage);
         Assert.Equal(Now, snapshot.WrittenAt);
-        Assert.Equal("5 h 34 % · 7 j 12 %", snapshot.ShortLine());
     }
 
     [Theory]
@@ -355,7 +354,7 @@ public class RateLimitStoreTests : IDisposable
 
         Assert.Null(one.FiveHour);
         Assert.Null(one.SevenDay!.ResetsAt);
-        Assert.Equal("7 j 50 %", one.ShortLine());
+        Assert.Equal(50, one.SevenDay.UsedPercentage);
     }
 
     [Theory]
@@ -393,7 +392,7 @@ public class RateLimitStoreTests : IDisposable
     }
 
     [Fact]
-    public void La_commande_statusline_enregistre_imprime_et_ne_echoue_jamais()
+    public void La_commande_statusline_enregistre_sans_rien_imprimer_et_ne_echoue_jamais()
     {
         var store = new RateLimitStore(_dir.Combine("cache"));
         var output = new StringWriter();
@@ -401,13 +400,14 @@ public class RateLimitStoreTests : IDisposable
         var rc = StatusLine.Run(new MemoryStream(Json("""{"rate_limits":{"five_hour":{"used_percentage":34.4},"seven_day":{"used_percentage":12}}}""")), output, store, Now);
 
         Assert.Equal(0, rc);
-        Assert.Equal("5 h 34 % · 7 j 12 %", output.ToString().Trim());
-        Assert.NotNull(store.Load());
+        Assert.Equal("", output.ToString()); // rien au-dessus du mode de Claude Code : le forfait est dans le panneau de sem
+        Assert.Equal(34.4, store.Load()!.FiveHour!.UsedPercentage);
 
         // entrée illisible : code 0, dernière donnée conservée, rien d'écrit de faux
         var again = new StringWriter();
         Assert.Equal(0, StatusLine.Run(new MemoryStream(Json("n'importe quoi")), again, store, Now));
-        Assert.Equal("5 h 34 % · 7 j 12 %", again.ToString().Trim());
+        Assert.Equal("", again.ToString());
+        Assert.Equal(34.4, store.Load()!.FiveHour!.UsedPercentage);
 
         // flux qui lève : code 0 quand même
         Assert.Equal(0, StatusLine.Run(new ThrowingStream(), new StringWriter(), store, Now));

@@ -12,15 +12,6 @@ public sealed record RateLimitSnapshot(RateWindow? FiveHour, RateWindow? SevenDa
 
     /// <summary>Âge de la donnée.</summary>
     public TimeSpan AgeAt(DateTimeOffset now) => now - WrittenAt;
-
-    /// <summary>Ligne courte pour la ligne d'état de Claude Code : « 5 h 34 % · 7 j 12 % ».</summary>
-    public string ShortLine()
-    {
-        var parts = new List<string>();
-        if (FiveHour is { } five) parts.Add($"5 h {Math.Round(five.UsedPercentage):0} %");
-        if (SevenDay is { } seven) parts.Add($"7 j {Math.Round(seven.UsedPercentage):0} %");
-        return string.Join(" · ", parts);
-    }
 }
 
 /// <summary>

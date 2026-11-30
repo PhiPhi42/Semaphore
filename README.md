@@ -155,7 +155,7 @@ Claude Code n'expose les limites de votre forfait que par son script de ligne d'
 sem statusline --install
 ```
 
-La commande affiche le bloc `statusLine` à ajouter à `~/.claude/settings.json` (elle ne modifie pas le fichier ; `sem setup` le fait, après accord). Une fois ajouté, Claude Code appelle `sem statusline` : il enregistre pour sem le pourcentage du forfait sur 5 h et sur 7 jours (`~/.cache/semaphore/ratelimits.json`) et affiche une ligne courte en bas de chaque session Claude. Sans cette étape, le panneau indique « non disponible ».
+La commande affiche le bloc `statusLine` à ajouter à `~/.claude/settings.json` (elle ne modifie pas le fichier ; `sem setup` le fait, après accord). Une fois ajouté, Claude Code appelle `sem statusline` : il enregistre pour sem le pourcentage du forfait sur 5 h et sur 7 jours (`~/.cache/semaphore/ratelimits.json`), affiché sur la dernière ligne du panneau de sem ; elle n'imprime rien, Claude Code n'affiche donc pas de ligne d'état au-dessus du mode. Sans cette étape, le panneau indique « non disponible ».
 
 ## Utilisation
 

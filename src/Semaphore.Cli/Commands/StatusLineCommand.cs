@@ -16,35 +16,29 @@ public sealed class StatusLineSettings : CommandSettings
 
 /// <summary>
 /// <c>sem statusline</c> : script de ligne d'état de Claude Code. Lit sur stdin le JSON de Claude Code, en extrait les limites du forfait
-/// (<c>rate_limits.five_hour</c> / <c>seven_day</c>), les enregistre de façon atomique pour le tableau de bord et imprime une ligne courte.
+/// (<c>rate_limits.five_hour</c> / <c>seven_day</c>) et les enregistre de façon atomique pour le tableau de bord et le panneau d'attache.
+/// N'imprime rien : le forfait est déjà affiché par le panneau de sem, une ligne d'état vide n'est pas affichée par Claude Code.
 /// Appelé très souvent : il évite tout le démarrage de l'application (voir <c>Program.cs</c>) et ne doit jamais échouer.
 /// </summary>
 public static class StatusLine
 {
     private const int MaxInputBytes = 1 << 20;
 
-    /// <summary>Exécution rapide : lit stdin, enregistre, imprime. Renvoie toujours 0.</summary>
+    /// <summary>Exécution rapide : lit stdin et enregistre, sans rien imprimer. Renvoie toujours 0.</summary>
     public static int Run(Stream stdin, TextWriter stdout, RateLimitStore store, DateTimeOffset now)
     {
         try
         {
+            // Pas de rate_limits (compte sans forfait, ou JSON inattendu) : on garde la dernière donnée, sans rien écrire de faux.
             var snapshot = RateLimitStore.ParseStatusLineInput(ReadAll(stdin), now);
-            if (snapshot != null)
-            {
-                store.Save(snapshot);
-                stdout.WriteLine(snapshot.ShortLine());
-            }
-            else
-            {
-                // Pas de rate_limits (compte sans forfait, ou JSON inattendu) : on garde la dernière donnée, sans rien écrire de faux.
-                stdout.WriteLine(store.Load()?.ShortLine() ?? "");
-            }
+            if (snapshot != null) store.Save(snapshot);
         }
         catch (Exception)
         {
             // Une ligne d'état ne doit jamais faire échouer ni bloquer Claude Code.
-            try { stdout.WriteLine(""); } catch (Exception) { }
         }
+        // Sortie vide : Claude Code n'affiche pas de ligne d'état (le forfait est sur la dernière ligne du panneau de sem).
+        try { stdout.Write(""); stdout.Flush(); } catch (Exception) { }
         return 0;
     }
 
