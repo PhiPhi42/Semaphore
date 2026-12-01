@@ -148,9 +148,10 @@ public sealed class SessionCatalog : IPendingProbe
             handled.Add(file.SessionId);
             agents.TryGetValue(file.SessionId, out var agent);
             var jobId = FirstNonEmpty(agent?.Id, file.JobId);
-            var pane = FindPane(tree, panesByPid, livePids, file.Pid);
+            // Une session bg est un processus du démon, enfant du premier « claude attach » lancé : remonter les ancêtres les rattacherait toutes à cette fenêtre.
+            var pane = SessionView.IsBackgroundKind(file.Kind ?? agent?.Kind) ? null : FindPane(tree, panesByPid, livePids, file.Pid);
             var viaWindow = false;
-            if (pane == null) (pane, viaWindow) = (LivePaneShowing(panes, jobId, file.SessionId), true);
+            if (pane == null) (pane, viaWindow) = (LivePaneShowing(panes, jobId, file.SessionId, SessionView.IsBackgroundKind(file.Kind ?? agent?.Kind)), true);
             views.Add(Build(file.SessionId, file, agent, alive: true, pane, viaWindow && pane != null));
         }
 
@@ -159,9 +160,9 @@ public sealed class SessionCatalog : IPendingProbe
         {
             if (!handled.Add(agent.SessionId)) continue;
             var isAlive = agent.Pid is { } pid && tree.Exists(pid);
-            var apane = isAlive ? FindPane(tree, panesByPid, livePids, agent.Pid!.Value) : null;
+            var apane = isAlive && !SessionView.IsBackgroundKind(agent.Kind) ? FindPane(tree, panesByPid, livePids, agent.Pid!.Value) : null; // bg : voir plus haut
             var aViaWindow = false;
-            if (apane == null) (apane, aViaWindow) = (LivePaneShowing(panes, agent.Id, agent.SessionId), true);
+            if (apane == null) (apane, aViaWindow) = (LivePaneShowing(panes, agent.Id, agent.SessionId, SessionView.IsBackgroundKind(agent.Kind)), true);
             var view = Build(agent.SessionId, null, agent, isAlive, apane, aViaWindow && apane != null);
             // Session en arrière-plan arrêtée (plus de processus, état « done », aucune fenêtre) : terminée, rouvrable avec claude attach.
             if (!isAlive && apane == null && view.State == SessionState.Idle) view = view with { State = SessionState.Finished };
@@ -191,8 +192,10 @@ public sealed class SessionCatalog : IPendingProbe
     }
 
     /// <summary>Fenêtre vivante dédiée à la session (claude attach / --resume), pour les sessions hors de l'arbre de processus d'un panneau.</summary>
-    private static HostedSession? LivePaneShowing(IReadOnlyList<HostedSession> panes, string? jobId, string sessionId) =>
-        panes.FirstOrDefault(p => !p.Exited && WindowMatcher.ShowsSession(p, jobId, sessionId));
+    private static HostedSession? LivePaneShowing(IReadOnlyList<HostedSession> panes, string? jobId, string sessionId, bool background) =>
+        panes.FirstOrDefault(p => !p.Exited && (background
+            ? WindowMatcher.ShowsBackgroundSession(p, jobId, sessionId)
+            : WindowMatcher.ShowsSession(p, jobId, sessionId)));
 
     private SessionView Build(string sessionId, SessionFile? file, AgentEntry? agent, bool alive, HostedSession? pane, bool viaWindow = false)
     {

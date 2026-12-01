@@ -126,8 +126,11 @@ public sealed record SessionView
     public double ContextPercent => ContextMax <= 0 ? 0 : Math.Min(100.0, 100.0 * ContextTokens / ContextMax);
 
     /// <summary>Session lancée en arrière-plan (<c>claude --bg</c>), qu'on rejoint avec <c>claude attach</c>.</summary>
-    public bool IsBackground => Kind != null && (Kind.Equals("bg", StringComparison.OrdinalIgnoreCase)
-                                                 || Kind.StartsWith("background", StringComparison.OrdinalIgnoreCase));
+    public bool IsBackground => IsBackgroundKind(Kind);
+
+    /// <summary>Vrai si ce <c>kind</c> (fichier de session ou <c>claude agents</c>) désigne une session en arrière-plan.</summary>
+    public static bool IsBackgroundKind(string? kind) =>
+        kind != null && (kind.Equals("bg", StringComparison.OrdinalIgnoreCase) || kind.StartsWith("background", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Nom de projet court, utilisé pour la désignation et le nom de fenêtre.</summary>
     public string Project => Slug.ForDirectory(Cwd);

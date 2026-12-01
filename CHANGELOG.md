@@ -3,6 +3,13 @@
 Toutes les évolutions notables de Sémaphore sont consignées ici.
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement [SemVer](https://semver.org/lang/fr/).
 
+## [0.12.2] - 2026-12-01
+
+### Corrigé
+- **Sessions bg rattachées à la mauvaise fenêtre** : les sessions en arrière-plan sont des processus du démon Claude, enfant du premier `claude attach` ; remonter leurs ancêtres les affichait toutes dans cette fenêtre. Une session bg n'est plus associée qu'à la fenêtre qui exécute `claude attach <son job>` (ou `claude attach <id court>` tant que le job n'était pas connu) ; une session bg attachée à la main dans un panneau tmux hors sem n'est plus rattachée à ce panneau (seules les fenêtres `claude attach` sont reconnues).
+- **Fenêtres mortes `claude attach` empilées** : la recherche d'une fenêtre existante utilise la même clé que l'ouverture (`JobId`, à défaut l'id de la session), au lieu de créer une nouvelle fenêtre à chaque tentative quand le `JobId` est inconnu.
+- **Session bg terminée dont le dossier n'existe plus** (worktree supprimé) : sem n'ouvre plus de panneau voué à mourir et explique que Claude ne peut pas rouvrir la session.
+
 ## [0.12.1] - 2026-11-30
 
 ### Modifié

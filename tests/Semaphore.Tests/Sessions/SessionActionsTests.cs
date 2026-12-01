@@ -252,6 +252,67 @@ public class SessionActionsTests : IDisposable
     }
 
     [Fact]
+    public void Session_bg_sans_jobid_retrouve_et_relance_sa_fenetre_morte_au_lieu_d_en_creer_une()
+    {
+        var s = Views.Session("1881c1c1-0000-0000-0000-000000000000", cwd: _projects, alive: false, kind: "bg") with { State = SessionState.Finished };
+        _tmux.Panes.Add(new TmuxPane("sem", 3, "demo", "%3", 99, "claude", Dead: true, StartCommand: "/usr/local/bin/claude attach 1881c1c1"));
+
+        var target = Actions().EnsureWindow(s);
+
+        Assert.Equal("sem:3", target);
+        Assert.Equal(["%3"], _tmux.Respawned);
+        Assert.Empty(_tmux.Created);
+    }
+
+    [Fact]
+    public void Session_bg_avec_jobid_connu_retrouve_la_fenetre_ouverte_avec_son_id_court()
+    {
+        var s = Views.Session("1881c1c1-0000-0000-0000-000000000000", cwd: _projects, alive: true, kind: "bg") with { JobId = "job-xyz" };
+        _tmux.Panes.Add(new TmuxPane("sem", 3, "demo", "%3", 99, "claude", StartCommand: "/usr/local/bin/claude attach 1881c1c1"));
+
+        Assert.Equal("sem:3", Actions().EnsureWindow(s));
+        Assert.Empty(_tmux.Created);
+    }
+
+    [Fact]
+    public void Session_bg_terminee_dont_le_dossier_n_existe_plus_ne_cree_aucune_fenetre()
+    {
+        var cwd = Path.Combine(_projects, "supprime");
+        var s = Views.Session("1881c1c1-0000-0000-0000-000000000000", cwd: cwd, alive: false, kind: "bg") with { State = SessionState.Finished, JobId = "1881c1c1" };
+
+        var ex = Assert.Throws<SemException>(() => Actions().EnsureWindow(s));
+
+        Assert.Contains("n'existe plus", ex.Message);
+        Assert.Contains(cwd, ex.Message);
+        Assert.Empty(_tmux.Created);
+        Assert.Empty(_tmux.Respawned);
+    }
+
+    [Fact]
+    public void Session_bg_terminee_dont_le_dossier_n_existe_plus_ne_relance_pas_sa_fenetre_morte()
+    {
+        var s = Views.Session("1881c1c1-0000-0000-0000-000000000000", cwd: Path.Combine(_projects, "supprime"), alive: false, kind: "bg")
+            with { State = SessionState.Finished, JobId = "1881c1c1" };
+        _tmux.Panes.Add(new TmuxPane("sem", 3, "demo", "%3", 99, "claude", Dead: true, StartCommand: "/usr/local/bin/claude attach 1881c1c1"));
+
+        Assert.Throws<SemException>(() => Actions().EnsureWindow(s));
+
+        Assert.Empty(_tmux.Respawned);
+        Assert.Empty(_tmux.Created);
+    }
+
+    [Fact]
+    public void Session_bg_dont_le_dossier_n_existe_plus_reutilise_quand_meme_une_fenetre_vivante()
+    {
+        var s = Views.Session("1881c1c1-0000-0000-0000-000000000000", cwd: Path.Combine(_projects, "supprime"), alive: false, kind: "bg")
+            with { State = SessionState.Finished, JobId = "1881c1c1" };
+        _tmux.Panes.Add(new TmuxPane("sem", 3, "demo", "%3", 99, "claude", StartCommand: "/usr/local/bin/claude attach 1881c1c1"));
+
+        Assert.Equal("sem:3", Actions().EnsureWindow(s));
+        Assert.Empty(_tmux.Created);
+    }
+
+    [Fact]
     public void Session_en_arriere_plan_vivante_est_rejointe_avec_attach()
     {
         var s = Views.Session("abcdef12-0000-0000-0000-000000000000", cwd: _projects, alive: true, kind: "bg");

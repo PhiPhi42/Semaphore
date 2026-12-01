@@ -155,9 +155,19 @@ public sealed class SessionActions
 
         // Une fenêtre affiche peut-être déjà cette session (vue périmée, ou créée avant le dernier rafraîchissement) :
         // on la réutilise au lieu d'en ouvrir une nouvelle ; si son panneau est mort (remain-on-exit), on le relance.
-        if (WindowMatcher.Find(_backend.SessionsOnly(), session.JobId, session.SessionId) is { } existing)
+        // Session bg : id de job ou id court, comme à l'ouverture (« claude attach <id> »), sinon une fenêtre morte n'est jamais retrouvée.
+        var existing = session.IsBackground
+            ? WindowMatcher.FindBackground(_backend.SessionsOnly(), session.JobId, session.SessionId)
+            : WindowMatcher.Find(_backend.SessionsOnly(), session.JobId, session.SessionId);
+        if (existing is { Exited: false }) return existing.Target;
+
+        // Session bg terminée dont le dossier a disparu (worktree supprimé) : Claude ne peut plus la rouvrir, le panneau mourrait aussitôt.
+        if (session.IsBackground && !session.Alive && !string.IsNullOrWhiteSpace(session.Cwd) && !Directory.Exists(session.Cwd))
+            throw new SemException($"Le dossier de « {session.Name} » n'existe plus ({session.Cwd}) : Claude ne peut pas rouvrir cette session.");
+
+        if (existing != null)
         {
-            if (existing.Exited) _backend.Restart(existing.Id);
+            _backend.Restart(existing.Id);
             return existing.Target;
         }
 
@@ -418,7 +428,7 @@ public sealed class SessionActions
 
         // Les fenêtres « claude attach » qui l'affichaient n'ont plus d'objet.
         var windows = _backend.SessionsOnly()
-            .Where(p => WindowMatcher.ShowsSession(p, session.JobId, session.SessionId))
+            .Where(p => WindowMatcher.ShowsBackgroundSession(p, session.JobId, session.SessionId))
             .Select(p => p.Target).Distinct().ToList();
         var closed = 0;
         foreach (var window in windows)
@@ -478,7 +488,9 @@ public sealed class SessionActions
             // Fenêtre « claude attach » / « --resume » : le processus du panneau est un client, pas la session elle-même.
             // On exige que le panneau soit vivant et reste dédié à cette session (option ou commande de démarrage, jamais un shell).
             if (pane.Exited) throw new SemException($"Le panneau de « {session.Name} » est terminé : rouvre la session avec « sem go {session.Id} ».");
-            if (!WindowMatcher.ShowsSession(pane, session.JobId, session.SessionId))
+            if (!(session.IsBackground
+                    ? WindowMatcher.ShowsBackgroundSession(pane, session.JobId, session.SessionId)
+                    : WindowMatcher.ShowsSession(pane, session.JobId, session.SessionId)))
                 throw new SemException($"La fenêtre de « {session.Name} » n'affiche plus cette session : rien n'a été envoyé.");
             return pane;
         }

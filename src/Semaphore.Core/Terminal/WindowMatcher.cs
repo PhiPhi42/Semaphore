@@ -14,6 +14,23 @@ public static class WindowMatcher
         return IsAttachCommand(pane.StartCommand, jobId) || IsResumeCommand(pane.StartCommand, sessionId);
     }
 
+    /// <summary>Id court d'une session (8 premiers caractères), celui de <c>SessionView.Id</c>.</summary>
+    public static string ShortId(string sessionId) => sessionId[..Math.Min(8, sessionId.Length)];
+
+    /// <summary>
+    /// Comme <see cref="ShowsSession"/> pour une session bg : « claude attach » peut avoir été lancé avec l'id de job ou, tant que le job
+    /// n'était pas connu, avec l'id court de la session.
+    /// </summary>
+    public static bool ShowsBackgroundSession(HostedSession pane, string? jobId, string sessionId) =>
+        ShowsSession(pane, jobId, sessionId) || ShowsSession(pane, ShortId(sessionId), sessionId);
+
+    /// <summary>Comme <see cref="Find"/>, pour une session bg (id de job ou id court).</summary>
+    public static HostedSession? FindBackground(IEnumerable<HostedSession> sessions, string? jobId, string sessionId)
+    {
+        var matches = sessions.Where(p => ShowsBackgroundSession(p, jobId, sessionId)).ToList();
+        return matches.FirstOrDefault(p => !p.Exited) ?? matches.FirstOrDefault();
+    }
+
     /// <summary>Premier panneau vivant qui affiche la session, sinon premier panneau mort (à relancer), sinon null.</summary>
     public static HostedSession? Find(IEnumerable<HostedSession> sessions, string? jobId, string sessionId)
     {

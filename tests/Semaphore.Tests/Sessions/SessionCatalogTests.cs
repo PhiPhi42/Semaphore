@@ -133,6 +133,80 @@ public class SessionCatalogTests : IDisposable
         Assert.Empty(NewCatalog().Load());
     }
 
+    [Fact]
+    public void Sessions_bg_descendant_d_un_meme_panneau_attach_ne_sont_associees_qu_a_leur_propre_fenetre()
+    {
+        // 50 = « claude attach AAAAAAAA » ; le démon (60) en descend, ainsi que les sessions bg des jobs A et B
+        _processes = new() { [1] = 0, [50] = 1, [60] = 50, [123] = 60, [124] = 60 };
+        _tmux.Panes.Add(new TmuxPane("sem", 1, "Quorum", "%1", 50, "claude", StartCommand: "/usr/local/bin/claude attach AAAAAAAA", SemAttach: "AAAAAAAA"));
+        _dir.Write(".claude/sessions/123.json", JsonSerializer.Serialize(new { pid = 123, sessionId = S1, cwd = "/p/a", kind = "bg", jobId = "AAAAAAAA", startedAt = 1_781_000_000_000L }));
+        _dir.Write(".claude/sessions/124.json", JsonSerializer.Serialize(new { pid = 124, sessionId = S2, cwd = "/p/b", kind = "bg", jobId = "BBBBBBBB", startedAt = 1_781_000_000_000L }));
+
+        // claude agents connaît les deux jobs (sinon ce seraient des réserves du démon, jamais affichées)
+        _agentsJson = $$"""[{"id":"AAAAAAAA","sessionId":"{{S1}}","cwd":"/p/a","kind":"bg","pid":123},{"id":"BBBBBBBB","sessionId":"{{S2}}","cwd":"/p/b","kind":"bg","pid":124}]""";
+
+        var views = NewCatalog().Load();
+
+        var a = Assert.Single(views, v => v.SessionId == S1);
+        var b = Assert.Single(views, v => v.SessionId == S2);
+        Assert.Equal("sem:1", a.TmuxTarget);
+        Assert.True(a.TmuxViaWindow);
+        Assert.False(b.InTmux);
+    }
+
+    [Fact]
+    public void Session_bg_sans_jobid_est_associee_a_la_fenetre_attach_de_son_id_court()
+    {
+        _processes = new() { [1] = 0, [50] = 1, [123] = 1 };
+        _tmux.Panes.Add(new TmuxPane("sem", 5, "Quorum", "%5", 50, "claude", StartCommand: "/usr/local/bin/claude attach 11111111"));
+        _dir.Write(".claude/sessions/123.json", JsonSerializer.Serialize(new { pid = 123, sessionId = S1, cwd = "/p/a", kind = "bg", startedAt = 1_781_000_000_000L }));
+        _agentsJson = $$"""[{"sessionId":"{{S1}}","cwd":"/p/a","kind":"bg","pid":123}]""";
+
+        var view = Assert.Single(NewCatalog().Load());
+
+        Assert.Equal("sem:5", view.TmuxTarget);
+        Assert.True(view.TmuxViaWindow);
+    }
+
+    [Fact]
+    public void Kind_bg_donne_par_claude_agents_seulement_ne_remonte_pas_les_ancetres()
+    {
+        _processes = new() { [1] = 0, [50] = 1, [123] = 50 };
+        _tmux.Panes.Add(new TmuxPane("sem", 1, "Autre", "%1", 50, "claude", StartCommand: "/usr/local/bin/claude attach AAAAAAAA", SemAttach: "AAAAAAAA"));
+        SessionFile(123, S1); // fichier de session sans kind
+        _agentsJson = $$"""[{"id":"BBBBBBBB","sessionId":"{{S1}}","cwd":"/p/proj","kind":"bg","pid":123}]""";
+
+        var view = Assert.Single(NewCatalog().Load());
+
+        Assert.False(view.InTmux);
+    }
+
+    [Fact]
+    public void Session_interactive_enfant_d_un_shell_de_panneau_reste_associee()
+    {
+        _processes = new() { [1] = 0, [50] = 1, [123] = 50 };
+        _tmux.Panes.Add(new TmuxPane("sem", 2, "quorum", "%7", 50));
+        SessionFile(123, S1, kind: "interactive");
+
+        var view = Assert.Single(NewCatalog().Load());
+
+        Assert.Equal("sem:2", view.TmuxTarget);
+        Assert.False(view.TmuxViaWindow);
+    }
+
+    [Fact]
+    public void Session_bg_connue_de_claude_agents_ne_remonte_pas_les_ancetres_vers_un_panneau()
+    {
+        _processes = new() { [1] = 0, [50] = 1, [60] = 50, [777] = 60 };
+        _tmux.Panes.Add(new TmuxPane("sem", 1, "Autre", "%1", 50, "claude", StartCommand: "/usr/local/bin/claude attach AAAAAAAA", SemAttach: "AAAAAAAA"));
+        _agentsJson = $$"""[{"id":"BBBBBBBB","sessionId":"{{S3}}","cwd":"/p/zeta","kind":"bg","state":"working","pid":777}]""";
+
+        var view = Assert.Single(NewCatalog().Load());
+
+        Assert.True(view.Alive);
+        Assert.False(view.InTmux);
+    }
+
     // ---- claude agents -------------------------------------------------------------------------------------------
 
     [Fact]
